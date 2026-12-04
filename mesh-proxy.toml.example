@@ -11,6 +11,8 @@ dio2_rf_switch = false  # the 30S uses TXEN/RXEN below instead
 # Chip output power. The E22-900M30S has an external PA: 22 here is ~30 dBm
 # at the antenna. Stay within your region's limits.
 tx_power_dbm = 22
+# TCXO warm-up the chip waits each time it leaves standby (every CAD).
+tcxo_delay_us = 5000
 rx_boosted_gain = true
 
 [radio.pins]  # BCM GPIO numbers

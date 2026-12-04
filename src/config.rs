@@ -26,6 +26,10 @@ pub struct RadioHw {
     pub pins: Pins,
     /// TCXO supply voltage driven from DIO3, in volts (E22 modules: 1.8).
     pub tcxo_voltage: Option<f32>,
+    /// How long the chip waits for the TCXO each time it leaves STDBY_RC.
+    /// Paid on every CAD, so it directly lengthens the scan cycle.
+    #[serde(default = "default_tcxo_delay_us")]
+    pub tcxo_delay_us: u32,
     #[serde(default)]
     pub dio2_rf_switch: bool,
     /// SX1262 output power in dBm (-9..=22), before any external PA.
@@ -50,6 +54,9 @@ pub struct Pins {
 fn default_spi_hz() -> u32 {
     8_000_000
 }
+fn default_tcxo_delay_us() -> u32 {
+    5000
+}
 fn default_tx_power() -> i8 {
     22
 }
@@ -59,7 +66,8 @@ fn default_true() -> bool {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         Self::parse(&text).with_context(|| format!("parsing {}", path.display()))
     }
 
@@ -68,7 +76,10 @@ impl Config {
         for (name, p) in &cfg.profiles {
             p.validate().with_context(|| format!("profile `{name}`"))?;
         }
-        anyhow::ensure!((-9..=22).contains(&cfg.radio.tx_power_dbm), "tx_power_dbm must be -9..=22");
+        anyhow::ensure!(
+            (-9..=22).contains(&cfg.radio.tx_power_dbm),
+            "tx_power_dbm must be -9..=22"
+        );
         Ok(cfg)
     }
 

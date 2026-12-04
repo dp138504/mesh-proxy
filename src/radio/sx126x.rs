@@ -105,8 +105,16 @@ fn image_cal(hz: u32) -> [u8; 2] {
 }
 
 fn tcxo_code(volts: f32) -> Result<u8> {
-    const TABLE: [(f32, u8); 8] =
-        [(1.6, 0), (1.7, 1), (1.8, 2), (2.2, 3), (2.4, 4), (2.7, 5), (3.0, 6), (3.3, 7)];
+    const TABLE: [(f32, u8); 8] = [
+        (1.6, 0),
+        (1.7, 1),
+        (1.8, 2),
+        (2.2, 3),
+        (2.4, 4),
+        (2.7, 5),
+        (3.0, 6),
+        (3.3, 7),
+    ];
     TABLE
         .iter()
         .find(|(v, _)| (v - volts).abs() < 0.01)
@@ -139,10 +147,14 @@ impl<H: Hal> Sx126x<H> {
         hal.set_rf_path(RfPath::Off)?;
         hal.reset()?;
         hal.wait_not_busy(BUSY_TIMEOUT)?;
-        let mut dev = Self { hal, cfg: None, image_band: None };
+        let mut dev = Self {
+            hal,
+            cfg: None,
+            image_band: None,
+        };
         dev.cmd(op::SET_STANDBY, &[0x00])?;
         if let Some(v) = hw.tcxo_voltage {
-            let [d0, d1, d2] = timer_steps(Duration::from_millis(5));
+            let [d0, d1, d2] = timer_steps(Duration::from_micros(hw.tcxo_delay_us.into()));
             dev.cmd(op::SET_DIO3_AS_TCXO_CTRL, &[tcxo_code(v)?, d0, d1, d2])?;
             // TCXO change requires a full recalibration.
             dev.cmd(op::CALIBRATE, &[0x7F])?;
@@ -160,7 +172,7 @@ impl<H: Hal> Sx126x<H> {
         dev.cmd(op::SET_PA_CONFIG, &[0x04, 0x07, 0x00, 0x01])?;
         dev.cmd(op::SET_TX_PARAMS, &[hw.tx_power_dbm as u8, 0x04])?; // 200 µs ramp
         dev.write_reg(reg::OCP, &[0x38])?; // 140 mA
-        // Errata 15.2: better resistance to antenna mismatch.
+                                           // Errata 15.2: better resistance to antenna mismatch.
         let clamp = dev.read_reg(reg::TX_CLAMP, 1)?[0];
         dev.write_reg(reg::TX_CLAMP, &[clamp | 0x1E])?;
         if hw.rx_boosted_gain {
@@ -221,9 +233,18 @@ impl<H: Hal> Sx126x<H> {
     }
 
     fn packet_params(&mut self, payload_len: u8) -> Result<()> {
-        let Some(cfg) = self.cfg.as_ref() else { bail!("radio not configured") };
+        let Some(cfg) = self.cfg.as_ref() else {
+            bail!("radio not configured")
+        };
         let [p1, p0] = cfg.preamble_len.to_be_bytes();
-        let params = [p1, p0, 0x00, payload_len, cfg.crc.into(), cfg.invert_iq.into()];
+        let params = [
+            p1,
+            p0,
+            0x00,
+            payload_len,
+            cfg.crc.into(),
+            cfg.invert_iq.into(),
+        ];
         let invert_iq = cfg.invert_iq;
         self.cmd(op::SET_PACKET_PARAMS, &params)?;
         // Errata 15.4: fix IQ polarity setting.
@@ -245,7 +266,10 @@ impl<H: Hal> Radio for Sx126x<H> {
             self.cmd(op::CALIBRATE_IMAGE, &band)?;
             self.image_band = Some(band);
         }
-        self.cmd(op::SET_RF_FREQUENCY, &frequency_reg(cfg.frequency_hz).to_be_bytes())?;
+        self.cmd(
+            op::SET_RF_FREQUENCY,
+            &frequency_reg(cfg.frequency_hz).to_be_bytes(),
+        )?;
         let mod_params = [
             cfg.spreading_factor,
             bw_code(cfg.bandwidth_hz.hz()),
@@ -255,12 +279,20 @@ impl<H: Hal> Radio for Sx126x<H> {
         self.cmd(op::SET_MODULATION_PARAMS, &mod_params)?;
         // Errata 15.1: modulation quality with 500 kHz bandwidth.
         let tx_mod = self.read_reg(reg::TX_MODULATION, 1)?[0];
-        let tx_mod = if cfg.bandwidth_hz.hz() == 500_000 { tx_mod & !0x04 } else { tx_mod | 0x04 };
+        let tx_mod = if cfg.bandwidth_hz.hz() == 500_000 {
+            tx_mod & !0x04
+        } else {
+            tx_mod | 0x04
+        };
         self.write_reg(reg::TX_MODULATION, &[tx_mod])?;
         self.write_reg(reg::LORA_SYNC_WORD, &sync_word_regs(cfg.sync_word))?;
         self.cfg = Some(cfg.clone());
         self.packet_params(0xFF)?;
-        debug!(freq = cfg.frequency_hz, sf = cfg.spreading_factor, "configured");
+        debug!(
+            freq = cfg.frequency_hz,
+            sf = cfg.spreading_factor,
+            "configured"
+        );
         Ok(())
     }
 
@@ -274,7 +306,10 @@ impl<H: Hal> Radio for Sx126x<H> {
             n => bail!("CAD symbol count {n} must be 1, 2, 4, 8 or 16"),
         };
         // Exit mode 0: CAD only, back to standby when done.
-        self.cmd(op::SET_CAD_PARAMS, &[sym, params.det_peak, params.det_min, 0x00, 0, 0, 0])?;
+        self.cmd(
+            op::SET_CAD_PARAMS,
+            &[sym, params.det_peak, params.det_min, 0x00, 0, 0, 0],
+        )?;
         self.clear_irq()?;
         self.hal.set_rf_path(RfPath::Rx)?;
         self.cmd(op::SET_CAD, &[])
@@ -289,7 +324,9 @@ impl<H: Hal> Radio for Sx126x<H> {
     }
 
     fn start_tx(&mut self, data: &[u8]) -> Result<()> {
-        let Ok(len) = u8::try_from(data.len()) else { bail!("frame of {} bytes exceeds 255", data.len()) };
+        let Ok(len) = u8::try_from(data.len()) else {
+            bail!("frame of {} bytes exceeds 255", data.len())
+        };
         self.packet_params(len)?;
         let mut p = Vec::with_capacity(data.len() + 1);
         p.push(0x00);
@@ -389,7 +426,12 @@ mod tests {
     }
 
     fn sent_with(dev: &Sx126x<MockHal>, opcode: u8) -> Vec<Vec<u8>> {
-        dev.hal.sent.iter().filter(|b| b[0] == opcode).cloned().collect()
+        dev.hal
+            .sent
+            .iter()
+            .filter(|b| b[0] == opcode)
+            .cloned()
+            .collect()
     }
 
     #[test]
@@ -403,11 +445,23 @@ mod tests {
     #[test]
     fn init_sets_tcxo_and_pa() {
         let (dev, _) = setup();
-        assert_eq!(sent_with(&dev, op::SET_DIO3_AS_TCXO_CTRL), vec![vec![0x97, 0x02, 0x00, 0x01, 0x40]]);
-        assert_eq!(sent_with(&dev, op::SET_PA_CONFIG), vec![vec![0x95, 0x04, 0x07, 0x00, 0x01]]);
-        assert_eq!(sent_with(&dev, op::SET_TX_PARAMS), vec![vec![0x8E, 22, 0x04]]);
+        assert_eq!(
+            sent_with(&dev, op::SET_DIO3_AS_TCXO_CTRL),
+            vec![vec![0x97, 0x02, 0x00, 0x01, 0x40]]
+        );
+        assert_eq!(
+            sent_with(&dev, op::SET_PA_CONFIG),
+            vec![vec![0x95, 0x04, 0x07, 0x00, 0x01]]
+        );
+        assert_eq!(
+            sent_with(&dev, op::SET_TX_PARAMS),
+            vec![vec![0x8E, 22, 0x04]]
+        );
         assert!(sent_with(&dev, op::SET_DIO2_AS_RF_SWITCH_CTRL).is_empty());
-        assert_eq!(sent_with(&dev, op::STOP_TIMER_ON_PREAMBLE), vec![vec![0x9F, 0x01]]);
+        assert_eq!(
+            sent_with(&dev, op::STOP_TIMER_ON_PREAMBLE),
+            vec![vec![0x9F, 0x01]]
+        );
     }
 
     #[test]
@@ -416,7 +470,10 @@ mod tests {
         let p = &sent_with(&dev, op::SET_DIO_IRQ_PARAMS)[0];
         assert_eq!(u16::from_be_bytes([p[1], p[2]]), IRQ_ALL);
         let dio1 = u16::from_be_bytes([p[3], p[4]]);
-        assert_eq!(dio1 & (IrqFlags::PREAMBLE_DETECTED | IrqFlags::HEADER_VALID), 0);
+        assert_eq!(
+            dio1 & (IrqFlags::PREAMBLE_DETECTED | IrqFlags::HEADER_VALID),
+            0
+        );
         assert_ne!(dio1 & IrqFlags::RX_DONE, 0);
         assert_ne!(dio1 & IrqFlags::CAD_DONE, 0);
     }
@@ -426,11 +483,23 @@ mod tests {
         let (mut dev, cfg) = setup();
         dev.hal.sent.clear();
         dev.configure(cfg.profile("meshtastic").unwrap()).unwrap();
-        assert_eq!(sent_with(&dev, op::SET_RF_FREQUENCY), vec![vec![0x86, 0x38, 0xAE, 0x00, 0x00]]);
-        assert_eq!(sent_with(&dev, op::SET_MODULATION_PARAMS), vec![vec![0x8B, 11, 0x05, 0x01, 0x00]]);
-        assert_eq!(sent_with(&dev, op::SET_PACKET_PARAMS), vec![vec![0x8C, 0, 16, 0, 0xFF, 1, 0]]);
+        assert_eq!(
+            sent_with(&dev, op::SET_RF_FREQUENCY),
+            vec![vec![0x86, 0x38, 0xAE, 0x00, 0x00]]
+        );
+        assert_eq!(
+            sent_with(&dev, op::SET_MODULATION_PARAMS),
+            vec![vec![0x8B, 11, 0x05, 0x01, 0x00]]
+        );
+        assert_eq!(
+            sent_with(&dev, op::SET_PACKET_PARAMS),
+            vec![vec![0x8C, 0, 16, 0, 0xFF, 1, 0]]
+        );
         assert!(dev.hal.sent.contains(&vec![0x0D, 0x07, 0x40, 0x24, 0xB4]));
-        assert_eq!(sent_with(&dev, op::CALIBRATE_IMAGE), vec![vec![0x98, 0xE1, 0xE9]]);
+        assert_eq!(
+            sent_with(&dev, op::CALIBRATE_IMAGE),
+            vec![vec![0x98, 0xE1, 0xE9]]
+        );
     }
 
     #[test]
@@ -449,7 +518,10 @@ mod tests {
         slow.spreading_factor = 12;
         slow.bandwidth_hz = crate::radio::Bandwidth::new(125_000).unwrap();
         dev.configure(&slow).unwrap();
-        assert_eq!(sent_with(&dev, op::SET_MODULATION_PARAMS).last().unwrap()[4], 1);
+        assert_eq!(
+            sent_with(&dev, op::SET_MODULATION_PARAMS).last().unwrap()[4],
+            1
+        );
     }
 
     #[test]
@@ -458,7 +530,10 @@ mod tests {
         dev.configure(cfg.profile("meshcore").unwrap()).unwrap();
         dev.start_tx(&[1, 2, 3]).unwrap();
         assert_eq!(sent_with(&dev, op::SET_PACKET_PARAMS).last().unwrap()[4], 3);
-        assert_eq!(sent_with(&dev, op::WRITE_BUFFER), vec![vec![0x0E, 0x00, 1, 2, 3]]);
+        assert_eq!(
+            sent_with(&dev, op::WRITE_BUFFER),
+            vec![vec![0x0E, 0x00, 1, 2, 3]]
+        );
         assert_eq!(dev.hal.path.last(), Some(&RfPath::Tx));
         assert!(dev.start_tx(&[0u8; 256]).is_err());
     }
@@ -468,12 +543,21 @@ mod tests {
         let (mut dev, cfg) = setup();
         dev.configure(cfg.profile("meshtastic").unwrap()).unwrap();
         dev.start_cad(CadParams::for_sf(11)).unwrap();
-        assert_eq!(sent_with(&dev, op::SET_CAD_PARAMS), vec![vec![0x88, 0x01, 25, 10, 0, 0, 0, 0]]);
+        assert_eq!(
+            sent_with(&dev, op::SET_CAD_PARAMS),
+            vec![vec![0x88, 0x01, 25, 10, 0, 0, 0, 0]]
+        );
         assert_eq!(sent_with(&dev, op::SET_CAD), vec![vec![0xC5]]);
         dev.start_rx(Some(Duration::from_millis(1))).unwrap();
-        assert_eq!(sent_with(&dev, op::SET_RX).last().unwrap(), &vec![0x82, 0, 0, 64]);
+        assert_eq!(
+            sent_with(&dev, op::SET_RX).last().unwrap(),
+            &vec![0x82, 0, 0, 64]
+        );
         dev.start_rx(None).unwrap();
-        assert_eq!(sent_with(&dev, op::SET_RX).last().unwrap(), &vec![0x82, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(
+            sent_with(&dev, op::SET_RX).last().unwrap(),
+            &vec![0x82, 0xFF, 0xFF, 0xFF]
+        );
         assert_eq!(dev.hal.path.last(), Some(&RfPath::Rx));
     }
 
@@ -481,13 +565,24 @@ mod tests {
     fn irq_and_packet_readout() {
         let (mut dev, cfg) = setup();
         dev.configure(cfg.profile("meshtastic").unwrap()).unwrap();
-        dev.hal.responses.insert(op::GET_IRQ_STATUS, vec![0x00, 0x02]);
-        dev.hal.responses.insert(op::GET_RX_BUFFER_STATUS, vec![4, 0x10]);
-        dev.hal.responses.insert(op::READ_BUFFER, vec![0xDE, 0xAD, 0xBE, 0xEF]);
-        dev.hal.responses.insert(op::GET_PACKET_STATUS, vec![180, (-20i8) as u8, 170]);
+        dev.hal
+            .responses
+            .insert(op::GET_IRQ_STATUS, vec![0x00, 0x02]);
+        dev.hal
+            .responses
+            .insert(op::GET_RX_BUFFER_STATUS, vec![4, 0x10]);
+        dev.hal
+            .responses
+            .insert(op::READ_BUFFER, vec![0xDE, 0xAD, 0xBE, 0xEF]);
+        dev.hal
+            .responses
+            .insert(op::GET_PACKET_STATUS, vec![180, (-20i8) as u8, 170]);
         let irq = dev.wait_irq(Duration::from_millis(1)).unwrap().unwrap();
         assert!(irq.has(IrqFlags::RX_DONE));
-        assert!(dev.hal.sent.contains(&vec![op::CLEAR_IRQ_STATUS, 0x00, 0x02]));
+        assert!(dev
+            .hal
+            .sent
+            .contains(&vec![op::CLEAR_IRQ_STATUS, 0x00, 0x02]));
         let pkt = dev.read_packet(irq).unwrap();
         assert_eq!(pkt.data, vec![0xDE, 0xAD, 0xBE, 0xEF]);
         assert_eq!(pkt.rssi_dbm, -90.0);

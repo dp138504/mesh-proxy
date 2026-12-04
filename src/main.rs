@@ -97,7 +97,16 @@ enum Cmd {
     Listen(ProfileArgs),
     /// Run back-to-back CAD on one profile; on detection, try to receive the
     /// frame. Prints hit/packet counts every 10 s.
-    Cad(ProfileArgs),
+    Cad {
+        #[command(flatten)]
+        profile: ProfileArgs,
+        /// Symbols to wait for a preamble lock after a CAD hit.
+        #[arg(long, default_value_t = 8)]
+        rx_symbols: u32,
+        /// Print what every CAD hit turned into.
+        #[arg(long)]
+        verbose_hits: bool,
+    },
     /// Transmit one frame (hex) and wait for TX_DONE. This keys the
     /// transmitter on a real mesh channel; use sparingly.
     Tx {
@@ -174,7 +183,17 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Listen(p) => listen(&mut dev, &p.resolve(&cfg)?, &p.profile)?,
-        Cmd::Cad(p) => cad(&mut dev, &p.resolve(&cfg)?, &p.profile)?,
+        Cmd::Cad {
+            profile: p,
+            rx_symbols,
+            verbose_hits,
+        } => cad(
+            &mut dev,
+            &p.resolve(&cfg)?,
+            &p.profile,
+            rx_symbols,
+            verbose_hits,
+        )?,
         Cmd::Tx { profile: p, hex } => tx(&mut dev, &p.resolve(&cfg)?, &hex)?,
         Cmd::Rssi {
             profile: p,
@@ -208,12 +227,18 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn cad(dev: &mut impl Radio, modem: &ModemConfig, profile: &str) -> Result<()> {
+fn cad(
+    dev: &mut impl Radio,
+    modem: &ModemConfig,
+    profile: &str,
+    rx_symbols: u32,
+    verbose_hits: bool,
+) -> Result<()> {
     dev.configure(modem)?;
     let params = modem.cad_params();
     // The RX timer stops once a preamble locks, so this only bounds how long
     // a CAD false positive keeps us listening.
-    let rx_timeout = modem.symbol_time() * 8;
+    let rx_timeout = modem.symbol_time() * rx_symbols;
     let rx_deadline = modem.symbol_time() * 600; // > longest frame
     info!(
         profile,
@@ -232,6 +257,7 @@ fn cad(dev: &mut impl Radio, modem: &ModemConfig, profile: &str) -> Result<()> {
         crc_err: u64,
         hdr_err: u64,
         timeouts: u64,
+        timeout_after_preamble: u64,
         cad_time: Duration,
         rx_time: Duration,
     }
@@ -251,7 +277,15 @@ fn cad(dev: &mut impl Radio, modem: &ModemConfig, profile: &str) -> Result<()> {
             s.hits += 1;
             let t1 = Instant::now();
             dev.start_rx(Some(rx_timeout))?;
-            match dev.wait_irq(rx_deadline)? {
+            let result = dev.wait_irq(rx_deadline)?;
+            if verbose_hits {
+                println!(
+                    "hit -> {} after {:?}",
+                    result.map_or("nothing".into(), irq_names),
+                    t1.elapsed()
+                );
+            }
+            match result {
                 Some(rx) if rx.has(IrqFlags::RX_DONE) => {
                     let pkt = dev.read_packet(rx)?;
                     if pkt.crc_ok {
@@ -269,7 +303,12 @@ fn cad(dev: &mut impl Radio, modem: &ModemConfig, profile: &str) -> Result<()> {
                     );
                 }
                 Some(rx) if rx.has(IrqFlags::HEADER_ERR) => s.hdr_err += 1,
-                Some(rx) if rx.has(IrqFlags::TIMEOUT) => s.timeouts += 1,
+                Some(rx) if rx.has(IrqFlags::TIMEOUT) => {
+                    s.timeouts += 1;
+                    if rx.has(IrqFlags::PREAMBLE_DETECTED) {
+                        s.timeout_after_preamble += 1;
+                    }
+                }
                 other => warn!(?other, "RX ended without a result"),
             }
             dev.standby()?;
@@ -283,6 +322,7 @@ fn cad(dev: &mut impl Radio, modem: &ModemConfig, profile: &str) -> Result<()> {
                 crc_err = s.crc_err,
                 hdr_err = s.hdr_err,
                 false_pos = s.timeouts,
+                timeout_after_preamble = s.timeout_after_preamble,
                 avg_cad_us = (s.cad_time.as_micros() / u128::from(s.cads.max(1))) as u64,
                 rx_ms = s.rx_time.as_millis() as u64,
                 "CAD stats"

@@ -100,6 +100,17 @@ enum Cmd {
         profile: ProfileArgs,
         hex: String,
     },
+    /// Peak-hold RSSI on the profile's frequency, or across a sweep, to find
+    /// where a transmitter actually is.
+    Rssi {
+        #[command(flatten)]
+        profile: ProfileArgs,
+        /// Sweep "START,STOP,STEP" in MHz, e.g. 902,928,0.125.
+        #[arg(long)]
+        sweep: Option<String>,
+        #[arg(long, default_value_t = 60)]
+        secs: u64,
+    },
 }
 
 fn main() -> Result<()> {
@@ -136,6 +147,11 @@ fn main() -> Result<()> {
         Cmd::Listen(p) => listen(&mut dev, &p.resolve(&cfg)?, &p.profile)?,
         Cmd::Cad(p) => cad(&mut dev, &p.resolve(&cfg)?, &p.profile)?,
         Cmd::Tx { profile: p, hex } => tx(&mut dev, &p.resolve(&cfg)?, &hex)?,
+        Cmd::Rssi {
+            profile: p,
+            sweep,
+            secs,
+        } => rssi(&mut dev, &p.resolve(&cfg)?, sweep.as_deref(), secs)?,
     }
     Ok(())
 }
@@ -288,4 +304,97 @@ fn listen(dev: &mut impl Radio, modem: &ModemConfig, profile: &str) -> Result<()
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn rssi(dev: &mut impl Radio, modem: &ModemConfig, sweep: Option<&str>, secs: u64) -> Result<()> {
+    let freqs: Vec<u32> = match sweep {
+        None => vec![modem.frequency_hz],
+        Some(s) => {
+            let v: Vec<f64> = s
+                .split(',')
+                .map(|x| x.trim().parse::<f64>())
+                .collect::<Result<_, _>>()?;
+            anyhow::ensure!(
+                v.len() == 3 && v[2] > 0.0,
+                "sweep must be START,STOP,STEP in MHz"
+            );
+            let n = ((v[1] - v[0]) / v[2]).floor() as u32 + 1;
+            (0..n)
+                .map(|i| ((v[0] + f64::from(i) * v[2]) * 1e6).round() as u32)
+                .collect()
+        }
+    };
+    let mut peak = vec![f32::MIN; freqs.len()];
+    let mut sum = vec![0f64; freqs.len()];
+    let mut n = vec![0u64; freqs.len()];
+    let end = Instant::now() + Duration::from_secs(secs);
+    let mut last_report = Instant::now();
+    info!(points = freqs.len(), secs, "RSSI peak-hold (transmit now)");
+    let mut m = modem.clone();
+    let single = freqs.len() == 1;
+    if single {
+        dev.configure(&m)?;
+        dev.start_rx(None)?;
+    }
+    let mut sec_peak = f32::MIN;
+    while Instant::now() < end {
+        for (i, &f) in freqs.iter().enumerate() {
+            if !single {
+                m.frequency_hz = f;
+                dev.configure(&m)?;
+                dev.start_rx(None)?;
+                std::thread::sleep(Duration::from_micros(1500));
+            } else {
+                std::thread::sleep(Duration::from_micros(500));
+            }
+            let r = dev.rssi_now()?;
+            sum[i] += f64::from(r);
+            n[i] += 1;
+            sec_peak = sec_peak.max(r);
+            if r > peak[i] {
+                peak[i] = r;
+            }
+        }
+        if last_report.elapsed() >= Duration::from_secs(1) {
+            if single {
+                println!(
+                    "{:.3} MHz  peak(1s)={:6.1}  floor={:6.1}",
+                    f64::from(freqs[0]) / 1e6,
+                    sec_peak,
+                    sum[0] / n[0] as f64
+                );
+            } else {
+                let (i, p) = peak
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .expect("non-empty");
+                println!(
+                    "sweep: peak so far {:6.1} dBm at {:.3} MHz",
+                    p,
+                    f64::from(freqs[i]) / 1e6
+                );
+            }
+            sec_peak = f32::MIN;
+            last_report = Instant::now();
+        }
+    }
+    dev.standby()?;
+    let mut idx: Vec<usize> = (0..freqs.len()).collect();
+    idx.sort_by(|&a, &b| {
+        (peak[b] - (sum[b] / n[b] as f64) as f32)
+            .total_cmp(&(peak[a] - (sum[a] / n[a] as f64) as f32))
+    });
+    println!("\nTop frequencies by peak above floor:");
+    for &i in idx.iter().take(10) {
+        let floor = sum[i] / n[i] as f64;
+        println!(
+            "  {:.3} MHz  peak={:6.1} dBm  floor={:6.1} dBm  (+{:.1} dB)",
+            f64::from(freqs[i]) / 1e6,
+            peak[i],
+            floor,
+            f64::from(peak[i]) - floor
+        );
+    }
+    Ok(())
 }

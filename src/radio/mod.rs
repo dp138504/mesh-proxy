@@ -23,7 +23,10 @@ impl Bandwidth {
         if Self::SUPPORTED.contains(&hz) {
             Ok(Self(hz))
         } else {
-            bail!("unsupported LoRa bandwidth {hz} Hz (supported: {:?})", Self::SUPPORTED)
+            bail!(
+                "unsupported LoRa bandwidth {hz} Hz (supported: {:?})",
+                Self::SUPPORTED
+            )
         }
     }
 
@@ -55,6 +58,17 @@ pub struct ModemConfig {
     pub crc: bool,
     #[serde(default)]
     pub invert_iq: bool,
+    /// Optional CAD tuning; unset fields use `CadParams::for_sf`.
+    #[serde(default)]
+    pub cad: CadTuning,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CadTuning {
+    pub symbols: Option<u8>,
+    pub det_peak: Option<u8>,
+    pub det_min: Option<u8>,
 }
 
 fn default_true() -> bool {
@@ -62,9 +76,21 @@ fn default_true() -> bool {
 }
 
 impl ModemConfig {
+    pub fn cad_params(&self) -> CadParams {
+        let d = CadParams::for_sf(self.spreading_factor);
+        CadParams {
+            symbols: self.cad.symbols.unwrap_or(d.symbols),
+            det_peak: self.cad.det_peak.unwrap_or(d.det_peak),
+            det_min: self.cad.det_min.unwrap_or(d.det_min),
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         if !(5..=12).contains(&self.spreading_factor) {
-            bail!("spreading factor {} out of range 5..=12", self.spreading_factor);
+            bail!(
+                "spreading factor {} out of range 5..=12",
+                self.spreading_factor
+            );
         }
         if !(5..=8).contains(&self.coding_rate) {
             bail!("coding rate {} out of range 5..=8", self.coding_rate);
@@ -77,7 +103,9 @@ impl ModemConfig {
 
     /// Duration of one LoRa symbol.
     pub fn symbol_time(&self) -> Duration {
-        Duration::from_secs_f64(f64::from(1u32 << self.spreading_factor) / f64::from(self.bandwidth_hz.hz()))
+        Duration::from_secs_f64(
+            f64::from(1u32 << self.spreading_factor) / f64::from(self.bandwidth_hz.hz()),
+        )
     }
 
     /// Low data rate optimisation is required when symbols exceed 16 ms.
@@ -137,7 +165,11 @@ impl CadParams {
             11 => 25,
             _ => 28,
         };
-        Self { symbols: 2, det_peak, det_min: 10 }
+        Self {
+            symbols: 2,
+            det_peak,
+            det_min: 10,
+        }
     }
 }
 

@@ -111,6 +111,21 @@ enum Cmd {
         #[arg(long, default_value_t = 60)]
         secs: u64,
     },
+    /// Continuous RX that polls the IRQ register and reports every event,
+    /// including preamble/sync/header detection, optionally hopping through
+    /// frequency offsets to find a transmitter that is off-frequency.
+    Irqdiag {
+        #[command(flatten)]
+        profile: ProfileArgs,
+        /// Offsets in kHz to cycle through, e.g. -20,-10,0,10,20.
+        #[arg(long, value_delimiter = ',', allow_negative_numbers = true)]
+        hop_khz: Vec<f64>,
+        /// Seconds per offset.
+        #[arg(long, default_value_t = 4)]
+        dwell: u64,
+        #[arg(long, default_value_t = 90)]
+        secs: u64,
+    },
 }
 
 fn main() -> Result<()> {
@@ -152,6 +167,12 @@ fn main() -> Result<()> {
             sweep,
             secs,
         } => rssi(&mut dev, &p.resolve(&cfg)?, sweep.as_deref(), secs)?,
+        Cmd::Irqdiag {
+            profile: p,
+            hop_khz,
+            dwell,
+            secs,
+        } => irqdiag(&mut dev, &p.resolve(&cfg)?, &hop_khz, dwell, secs)?,
     }
     Ok(())
 }
@@ -397,4 +418,82 @@ fn rssi(dev: &mut impl Radio, modem: &ModemConfig, sweep: Option<&str>, secs: u6
         );
     }
     Ok(())
+}
+
+fn irq_names(f: IrqFlags) -> String {
+    const NAMES: [(u16, &str); 10] = [
+        (IrqFlags::TX_DONE, "TX_DONE"),
+        (IrqFlags::RX_DONE, "RX_DONE"),
+        (IrqFlags::PREAMBLE_DETECTED, "PREAMBLE"),
+        (IrqFlags::SYNC_WORD_VALID, "SYNC_VALID"),
+        (IrqFlags::HEADER_VALID, "HEADER_VALID"),
+        (IrqFlags::HEADER_ERR, "HEADER_ERR"),
+        (IrqFlags::CRC_ERR, "CRC_ERR"),
+        (IrqFlags::CAD_DONE, "CAD_DONE"),
+        (IrqFlags::CAD_DETECTED, "CAD_DETECTED"),
+        (IrqFlags::TIMEOUT, "TIMEOUT"),
+    ];
+    NAMES
+        .iter()
+        .filter(|(b, _)| f.has(*b))
+        .map(|(_, n)| *n)
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn irqdiag(
+    dev: &mut impl Radio,
+    modem: &ModemConfig,
+    hop_khz: &[f64],
+    dwell: u64,
+    secs: u64,
+) -> Result<()> {
+    let offsets = if hop_khz.is_empty() {
+        vec![0.0]
+    } else {
+        hop_khz.to_vec()
+    };
+    let start = Instant::now();
+    let end = start + Duration::from_secs(secs);
+    let mut hop = 0usize;
+    let mut m = modem.clone();
+    let tune = |dev: &mut _, off: f64, m: &mut ModemConfig| -> Result<()> {
+        m.frequency_hz = (f64::from(modem.frequency_hz) + off * 1000.0).round() as u32;
+        Radio::configure(dev, m)?;
+        Radio::start_rx(dev, None)
+    };
+    tune(dev, offsets[0], &mut m)?;
+    info!(?offsets, dwell, secs, "IRQ diagnostics (transmit now)");
+    let mut hop_started = Instant::now();
+    while Instant::now() < end {
+        if offsets.len() > 1 && hop_started.elapsed() >= Duration::from_secs(dwell) {
+            hop = (hop + 1) % offsets.len();
+            tune(dev, offsets[hop], &mut m)?;
+            hop_started = Instant::now();
+        }
+        let f = dev.poll_irq()?;
+        if f.0 != 0 {
+            let rssi = dev.rssi_now()?;
+            println!(
+                "{:7.3}s off={:+6.1}kHz rssi={:6.1} {}",
+                start.elapsed().as_secs_f64(),
+                offsets[hop],
+                rssi,
+                irq_names(f)
+            );
+            if f.has(IrqFlags::RX_DONE) {
+                let pkt = dev.read_packet(f)?;
+                println!(
+                    "         packet len={} rssi={:.1} snr={:.1} crc={} {}",
+                    pkt.data.len(),
+                    pkt.rssi_dbm,
+                    pkt.snr_db,
+                    if pkt.crc_ok { "ok" } else { "BAD" },
+                    hex(&pkt.data)
+                );
+            }
+        }
+        std::thread::sleep(Duration::from_micros(500));
+    }
+    dev.standby()
 }

@@ -260,7 +260,10 @@ impl<H: Hal> Sx126x<H> {
 
 impl<H: Hal> Radio for Sx126x<H> {
     fn configure(&mut self, cfg: &ModemConfig) -> Result<()> {
-        self.standby()?;
+        // STDBY_XOSC keeps the TCXO powered, so the RX/TX/CAD that follows
+        // starts without waiting out the TCXO delay again.
+        self.cmd(op::SET_STANDBY, &[0x01])?;
+        self.hal.set_rf_path(RfPath::Off)?;
         let band = image_cal(cfg.frequency_hz);
         if self.image_band != Some(band) {
             self.cmd(op::CALIBRATE_IMAGE, &band)?;

@@ -5,6 +5,13 @@ edition = "2021"
 description = "Share one SX1262 LoRa radio between meshtasticd and MeshCore"
 
 [dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+rppal = "0.22.1"
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [profile.release]
 lto = true

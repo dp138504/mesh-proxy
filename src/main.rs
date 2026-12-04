@@ -1,5 +1,6 @@
 mod config;
 mod radio;
+mod scheduler;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

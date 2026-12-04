@@ -112,6 +112,54 @@ impl ModemConfig {
     pub fn low_data_rate_optimize(&self) -> bool {
         self.symbol_time() >= Duration::from_micros(16_380)
     }
+
+    /// Duration of the preamble on air (programmed length + 4.25 sync symbols).
+    pub fn preamble_time(&self) -> Duration {
+        self.symbol_time().mul_f64(f64::from(self.preamble_len) + 4.25)
+    }
+
+    /// Time on air of an explicit-header frame (Semtech AN1200.13 formula).
+    pub fn airtime(&self, payload_len: usize) -> Duration {
+        let sf = f64::from(self.spreading_factor);
+        let de = if self.low_data_rate_optimize() { 2.0 } else { 0.0 };
+        let crc = if self.crc { 16.0 } else { 0.0 };
+        let num = 8.0 * payload_len as f64 - 4.0 * sf + 28.0 + crc;
+        let payload_syms =
+            8.0 + ((num / (4.0 * (sf - de))).ceil() * f64::from(self.coding_rate)).max(0.0);
+        self.preamble_time() + self.symbol_time().mul_f64(payload_syms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn modem(freq: u32, bw: u32, sf: u8, pre: u16) -> ModemConfig {
+        ModemConfig {
+            frequency_hz: freq,
+            bandwidth_hz: Bandwidth::new(bw).unwrap(),
+            spreading_factor: sf,
+            coding_rate: 5,
+            sync_word: 0x12,
+            preamble_len: pre,
+            crc: true,
+            invert_iq: false,
+            cad: CadTuning::default(),
+        }
+    }
+
+    #[test]
+    fn airtime_matches_measurement_and_calculators() {
+        // Measured TX_DONE for 4 bytes on the MeshCore profile: 113 ms.
+        let mc = modem(910_525_000, 62_500, 7, 32);
+        let t = mc.airtime(4).as_secs_f64() * 1000.0;
+        assert!((t - 111.1).abs() < 0.5, "{t}");
+        // LongFast, 50 bytes: ~641 ms (Meshtastic airtime calculator).
+        let lf = modem(906_875_000, 250_000, 11, 16);
+        let t = lf.airtime(50).as_secs_f64() * 1000.0;
+        assert!((t - 641.0).abs() < 2.0, "{t}");
+        assert!((lf.preamble_time().as_secs_f64() * 1000.0 - 165.9).abs() < 0.5);
+    }
 }
 
 /// SX126x IRQ bits (datasheet table 13-29). Full map kept for reference.

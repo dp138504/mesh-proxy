@@ -1,6 +1,8 @@
 //! Radio abstraction. The scheduler talks to `Radio`; `Sx126x` drives the
 //! real chip and tests can substitute a fake.
 
+#[cfg(test)]
+pub mod fake;
 pub mod hal;
 pub mod sx126x;
 
@@ -115,13 +117,18 @@ impl ModemConfig {
 
     /// Duration of the preamble on air (programmed length + 4.25 sync symbols).
     pub fn preamble_time(&self) -> Duration {
-        self.symbol_time().mul_f64(f64::from(self.preamble_len) + 4.25)
+        self.symbol_time()
+            .mul_f64(f64::from(self.preamble_len) + 4.25)
     }
 
     /// Time on air of an explicit-header frame (Semtech AN1200.13 formula).
     pub fn airtime(&self, payload_len: usize) -> Duration {
         let sf = f64::from(self.spreading_factor);
-        let de = if self.low_data_rate_optimize() { 2.0 } else { 0.0 };
+        let de = if self.low_data_rate_optimize() {
+            2.0
+        } else {
+            0.0
+        };
         let crc = if self.crc { 16.0 } else { 0.0 };
         let num = 8.0 * payload_len as f64 - 4.0 * sf + 28.0 + crc;
         let payload_syms =

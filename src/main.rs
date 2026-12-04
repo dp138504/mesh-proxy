@@ -11,15 +11,77 @@ use tracing::{info, warn};
 use config::Config;
 use radio::hal::RppalHal;
 use radio::sx126x::Sx126x;
-use radio::{CadParams, IrqFlags, Radio};
+use radio::{Bandwidth, IrqFlags, ModemConfig, Radio};
 
 #[derive(Parser)]
 #[command(version, about = "Share one SX1262 between meshtasticd and MeshCore")]
 struct Cli {
     #[arg(short, long, default_value = "/etc/mesh-proxy/mesh-proxy.toml")]
     config: PathBuf,
+    /// Override radio.tcxo_delay_us from the config.
+    #[arg(long, global = true)]
+    tcxo_delay_us: Option<u32>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+/// Pick a profile from the config, optionally overriding its settings.
+#[derive(clap::Args)]
+struct ProfileArgs {
+    #[arg(short, long, default_value = "meshtastic")]
+    profile: String,
+    #[arg(long)]
+    freq_mhz: Option<f64>,
+    #[arg(long)]
+    bw_khz: Option<f64>,
+    #[arg(long)]
+    sf: Option<u8>,
+    /// Coding rate denominator (5..=8).
+    #[arg(long)]
+    cr: Option<u8>,
+    /// Sync word, e.g. 0x12.
+    #[arg(long, value_parser = parse_u8)]
+    sync_word: Option<u8>,
+    #[arg(long)]
+    cad_symbols: Option<u8>,
+    #[arg(long)]
+    det_peak: Option<u8>,
+    #[arg(long)]
+    det_min: Option<u8>,
+}
+
+fn parse_u8(s: &str) -> Result<u8, String> {
+    let r = match s.strip_prefix("0x") {
+        Some(h) => u8::from_str_radix(h, 16),
+        None => s.parse(),
+    };
+    r.map_err(|e| e.to_string())
+}
+
+impl ProfileArgs {
+    fn resolve(&self, cfg: &Config) -> Result<ModemConfig> {
+        let mut m = cfg.profile(&self.profile)?.clone();
+        if let Some(f) = self.freq_mhz {
+            m.frequency_hz = (f * 1e6).round() as u32;
+        }
+        if let Some(bw) = self.bw_khz {
+            // 62.5 -> 62500, 7.8 -> 7810 etc.
+            let hz = (bw * 1000.0).round() as u32;
+            let hz = Bandwidth::SUPPORTED
+                .into_iter()
+                .min_by_key(|s| s.abs_diff(hz))
+                .expect("non-empty");
+            m.bandwidth_hz = Bandwidth::new(hz)?;
+        }
+        m.spreading_factor = self.sf.unwrap_or(m.spreading_factor);
+        m.coding_rate = self.cr.unwrap_or(m.coding_rate);
+        m.sync_word = self.sync_word.unwrap_or(m.sync_word);
+        m.cad.symbols = self.cad_symbols.or(m.cad.symbols);
+        m.cad.det_peak = self.det_peak.or(m.cad.det_peak);
+        m.cad.det_min = self.det_min.or(m.cad.det_min);
+        m.validate()?;
+        Ok(m)
+    }
 }
 
 #[derive(Subcommand)]
@@ -27,21 +89,15 @@ enum Cmd {
     /// Reset the radio and print chip status, to check wiring.
     Probe,
     /// Receive continuously on one profile and print every frame.
-    Listen {
-        #[arg(short, long, default_value = "meshtastic")]
-        profile: String,
-    },
+    Listen(ProfileArgs),
     /// Run back-to-back CAD on one profile; on detection, try to receive the
     /// frame. Prints hit/packet counts every 10 s.
-    Cad {
-        #[arg(short, long, default_value = "meshtastic")]
-        profile: String,
-    },
+    Cad(ProfileArgs),
     /// Transmit one frame (hex) and wait for TX_DONE. This keys the
     /// transmitter on a real mesh channel; use sparingly.
     Tx {
-        #[arg(short, long)]
-        profile: String,
+        #[command(flatten)]
+        profile: ProfileArgs,
         hex: String,
     },
 }
@@ -53,7 +109,10 @@ fn main() -> Result<()> {
         )
         .init();
     let cli = Cli::parse();
-    let cfg = Config::load(&cli.config)?;
+    let mut cfg = Config::load(&cli.config)?;
+    if let Some(d) = cli.tcxo_delay_us {
+        cfg.radio.tcxo_delay_us = d;
+    }
     let mut dev = Sx126x::new(RppalHal::open(&cfg.radio)?, &cfg.radio)?;
 
     match cli.cmd {
@@ -74,22 +133,29 @@ fn main() -> Result<()> {
                 println!("UNEXPECTED: check wiring/pins (expected sync 1424, chip mode 2)");
             }
         }
-        Cmd::Listen { profile } => listen(&mut dev, &cfg, &profile)?,
-        Cmd::Cad { profile } => cad(&mut dev, &cfg, &profile)?,
-        Cmd::Tx { profile, hex } => tx(&mut dev, &cfg, &profile, &hex)?,
+        Cmd::Listen(p) => listen(&mut dev, &p.resolve(&cfg)?, &p.profile)?,
+        Cmd::Cad(p) => cad(&mut dev, &p.resolve(&cfg)?, &p.profile)?,
+        Cmd::Tx { profile: p, hex } => tx(&mut dev, &p.resolve(&cfg)?, &hex)?,
     }
     Ok(())
 }
 
-fn cad(dev: &mut impl Radio, cfg: &Config, profile: &str) -> Result<()> {
-    let modem = cfg.profile(profile)?;
+fn cad(dev: &mut impl Radio, modem: &ModemConfig, profile: &str) -> Result<()> {
     dev.configure(modem)?;
-    let params = CadParams::for_sf(modem.spreading_factor);
+    let params = modem.cad_params();
     // The RX timer stops once a preamble locks, so this only bounds how long
     // a CAD false positive keeps us listening.
     let rx_timeout = modem.symbol_time() * 8;
     let rx_deadline = modem.symbol_time() * 600; // > longest frame
-    info!(profile, ?params, ?rx_timeout, "CAD loop (Ctrl-C to stop)");
+    info!(
+        profile,
+        freq_hz = modem.frequency_hz,
+        bw = modem.bandwidth_hz.hz(),
+        sf = modem.spreading_factor,
+        ?params,
+        ?rx_timeout,
+        "CAD loop (Ctrl-C to stop)"
+    );
     #[derive(Default)]
     struct Stats {
         cads: u64,
@@ -106,7 +172,9 @@ fn cad(dev: &mut impl Radio, cfg: &Config, profile: &str) -> Result<()> {
     loop {
         let t0 = Instant::now();
         dev.start_cad(params)?;
-        let irq = dev.wait_irq(Duration::from_millis(500))?.unwrap_or_default();
+        let irq = dev
+            .wait_irq(Duration::from_millis(500))?
+            .unwrap_or_default();
         s.cad_time += t0.elapsed();
         s.cads += 1;
         if !irq.has(IrqFlags::CAD_DONE) {
@@ -157,9 +225,9 @@ fn cad(dev: &mut impl Radio, cfg: &Config, profile: &str) -> Result<()> {
     }
 }
 
-fn tx(dev: &mut impl Radio, cfg: &Config, profile: &str, hex: &str) -> Result<()> {
+fn tx(dev: &mut impl Radio, modem: &ModemConfig, hex: &str) -> Result<()> {
     let data = unhex(hex)?;
-    dev.configure(cfg.profile(profile)?)?;
+    dev.configure(modem)?;
     let t0 = Instant::now();
     dev.start_tx(&data)?;
     match dev.wait_irq(Duration::from_secs(5))? {
@@ -172,18 +240,28 @@ fn tx(dev: &mut impl Radio, cfg: &Config, profile: &str, hex: &str) -> Result<()
 }
 
 fn unhex(s: &str) -> Result<Vec<u8>> {
-    anyhow::ensure!(s.len().is_multiple_of(2), "hex string must have even length");
+    anyhow::ensure!(
+        s.len().is_multiple_of(2),
+        "hex string must have even length"
+    );
     (0..s.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(Into::into))
         .collect()
 }
 
-fn listen(dev: &mut impl Radio, cfg: &Config, profile: &str) -> Result<()> {
-    let modem = cfg.profile(profile)?;
+fn listen(dev: &mut impl Radio, modem: &ModemConfig, profile: &str) -> Result<()> {
     dev.configure(modem)?;
     dev.start_rx(None)?;
-    info!(profile, freq_hz = modem.frequency_hz, "listening (Ctrl-C to stop)");
+    info!(
+        profile,
+        freq_hz = modem.frequency_hz,
+        bw = modem.bandwidth_hz.hz(),
+        sf = modem.spreading_factor,
+        cr = modem.coding_rate,
+        sync = format!("{:#04x}", modem.sync_word),
+        "listening (Ctrl-C to stop)"
+    );
     loop {
         let Some(irq) = dev.wait_irq(Duration::from_secs(10))? else {
             info!(rssi_dbm = dev.rssi_now()?, "no traffic in 10 s");

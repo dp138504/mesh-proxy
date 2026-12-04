@@ -459,8 +459,10 @@ mod tests {
         let (dev, _) = setup();
         assert_eq!(
             sent_with(&dev, op::SET_DIO3_AS_TCXO_CTRL),
-            vec![vec![0x97, 0x02, 0x00, 0x01, 0x40]]
+            // 1.8 V, 1000 µs = 64 steps of 15.625 µs
+            vec![vec![0x97, 0x02, 0x00, 0x00, 0x40]]
         );
+        assert_eq!(timer_steps(Duration::from_millis(5)), [0x00, 0x01, 0x40]);
         assert_eq!(
             sent_with(&dev, op::SET_PA_CONFIG),
             vec![vec![0x95, 0x04, 0x07, 0x00, 0x01]]

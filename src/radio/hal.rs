@@ -59,17 +59,32 @@ impl RppalHal {
             .with_context(|| format!("opening SPI bus {}", hw.spi_bus))?;
         let gpio = Gpio::new().context("opening GPIO")?;
         let out = |pin: u8, name: &str| -> Result<OutputPin> {
-            Ok(gpio.get(pin).with_context(|| format!("GPIO{pin} ({name})"))?.into_output_low())
+            Ok(gpio
+                .get(pin)
+                .with_context(|| format!("GPIO{pin} ({name})"))?
+                .into_output_low())
         };
         let mut cs = out(hw.pins.cs, "cs")?;
         cs.set_high();
         let busy = gpio.get(hw.pins.busy).context("busy pin")?.into_input();
         let reset = out(hw.pins.reset, "reset")?;
-        let mut dio1 = gpio.get(hw.pins.irq).context("irq pin")?.into_input_pulldown();
-        dio1.set_interrupt(Trigger::RisingEdge, None).context("arming DIO1 interrupt")?;
+        let mut dio1 = gpio
+            .get(hw.pins.irq)
+            .context("irq pin")?
+            .into_input_pulldown();
+        dio1.set_interrupt(Trigger::RisingEdge, None)
+            .context("arming DIO1 interrupt")?;
         let rxen = hw.pins.rxen.map(|p| out(p, "rxen")).transpose()?;
         let txen = hw.pins.txen.map(|p| out(p, "txen")).transpose()?;
-        Ok(Self { spi, cs, busy, reset, dio1, rxen, txen })
+        Ok(Self {
+            spi,
+            cs,
+            busy,
+            reset,
+            dio1,
+            rxen,
+            txen,
+        })
     }
 }
 
@@ -100,7 +115,10 @@ impl Hal for RppalHal {
         if self.dio1.is_high() {
             return Ok(true);
         }
-        let ev = self.dio1.poll_interrupt(true, Some(timeout)).context("polling DIO1")?;
+        let ev = self
+            .dio1
+            .poll_interrupt(true, Some(timeout))
+            .context("polling DIO1")?;
         Ok(ev.is_some() || self.dio1.is_high())
     }
 

@@ -3,6 +3,8 @@ mod radio;
 mod scheduler;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -13,6 +15,7 @@ use config::Config;
 use radio::hal::RppalHal;
 use radio::sx126x::Sx126x;
 use radio::{Bandwidth, IrqFlags, ModemConfig, Radio};
+use scheduler::{Profile, Scheduler, SchedulerOptions};
 
 #[derive(Parser)]
 #[command(version, about = "Share one SX1262 between meshtasticd and MeshCore")]
@@ -129,6 +132,21 @@ enum Cmd {
         #[arg(long, default_value_t = 12000)]
         settle_us: u64,
     },
+    /// Run the CAD scheduler over several profiles and print every frame.
+    Run {
+        /// Profiles to scan, in order (default: all in the config).
+        #[arg(long, value_delimiter = ',')]
+        profiles: Vec<String>,
+        /// Stop after this many seconds.
+        #[arg(long)]
+        secs: Option<u64>,
+        /// Seconds between stats log lines.
+        #[arg(long, default_value_t = 30)]
+        stats_secs: u64,
+        /// Symbols to wait for a preamble lock after a CAD hit.
+        #[arg(long, default_value_t = 8)]
+        rx_symbols: u32,
+    },
     /// Continuous RX that polls the IRQ register and reports every event,
     /// including preamble/sync/header detection, optionally hopping through
     /// frequency offsets to find a transmitter that is off-frequency.
@@ -208,6 +226,12 @@ fn main() -> Result<()> {
             secs,
             settle_us,
         )?,
+        Cmd::Run {
+            profiles,
+            secs,
+            stats_secs,
+            rx_symbols,
+        } => run(dev, &cfg, &profiles, secs, stats_secs, rx_symbols)?,
         Cmd::Irqdiag {
             profile: p,
             hop_khz,
@@ -600,4 +624,108 @@ fn irqdiag(
         std::thread::sleep(Duration::from_micros(500));
     }
     dev.standby()
+}
+
+fn run(
+    dev: Sx126x<RppalHal>,
+    cfg: &Config,
+    names: &[String],
+    secs: Option<u64>,
+    stats_secs: u64,
+    rx_symbols: u32,
+) -> Result<()> {
+    let names: Vec<String> = if names.is_empty() {
+        cfg.profiles.keys().cloned().collect()
+    } else {
+        names.to_vec()
+    };
+    let profiles = names
+        .iter()
+        .map(|n| {
+            Ok(Profile {
+                name: n.clone(),
+                modem: cfg.profile(n)?.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let opts = SchedulerOptions {
+        rx_symbols,
+        ..Default::default()
+    };
+    let (sched, mut h) = Scheduler::new(dev, profiles.clone(), opts);
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let shutdown = shutdown.clone();
+        std::thread::Builder::new()
+            .name("radio".into())
+            .spawn(move || sched.run(shutdown, Duration::from_secs(stats_secs)))?
+    };
+    if let Some(secs) = secs {
+        let shutdown = shutdown.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(secs));
+            shutdown.store(true, Ordering::Relaxed);
+        });
+    }
+    info!(profiles = ?names, "scheduler running");
+    // Keep the TX handle alive so the scheduler doesn't see a closed queue.
+    let _tx = h.tx;
+    while let Some(f) = h.rx.blocking_recv() {
+        let name = &profiles[f.profile].name;
+        println!(
+            "{name:<10} len={:3} rssi={:6.1} snr={:5.1} {} {}",
+            f.data.len(),
+            f.rssi_dbm,
+            f.snr_db,
+            describe_frame(name, &f.data),
+            hex(&f.data)
+        );
+    }
+    worker.join().expect("radio thread panicked")
+}
+
+/// One-line summary of a frame's header, for eyeballing captures.
+fn describe_frame(profile: &str, d: &[u8]) -> String {
+    match profile {
+        "meshtastic" if d.len() >= 16 => {
+            let u32le = |i: usize| u32::from_le_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]);
+            format!(
+                "[to=!{:08x} from=!{:08x} id={:#010x} hop={}/{} ch={:#04x}]",
+                u32le(0),
+                u32le(4),
+                u32le(8),
+                d[12] & 0x07,
+                d[12] >> 5,
+                d[13]
+            )
+        }
+        "meshcore" if !d.is_empty() => {
+            const ROUTES: [&str; 4] = ["tflood", "flood", "direct", "tdirect"];
+            const TYPES: [&str; 16] = [
+                "req",
+                "resp",
+                "txt",
+                "ack",
+                "advert",
+                "grp_txt",
+                "grp_data",
+                "anon_req",
+                "path",
+                "trace",
+                "multipart",
+                "type11",
+                "type12",
+                "type13",
+                "type14",
+                "raw",
+            ];
+            format!(
+                "[{} {} v{}]",
+                ROUTES[usize::from(d[0] & 0x03)],
+                TYPES[usize::from((d[0] >> 2) & 0x0F)],
+                d[0] >> 6
+            )
+        }
+        _ => String::new(),
+    }
 }

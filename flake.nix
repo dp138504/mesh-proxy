@@ -31,7 +31,7 @@
           pkgs.cargo-nextest
           pkgs.just
           pkgs.socat
-          (pkgs.python3.withPackages (ps: [ ps.protobuf ps.meshtastic ]))
+          (pkgs.python3.withPackages (ps: [ ps.protobuf ps.meshtastic ps.cryptography ]))
         ];
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER = "${aarch64Cc}/bin/${aarch64Cc.targetPrefix}cc";
         CC_aarch64_unknown_linux_musl = "${aarch64Cc}/bin/${aarch64Cc.targetPrefix}cc";

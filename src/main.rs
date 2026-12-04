@@ -50,6 +50,16 @@ struct ProfileArgs {
     det_min: Option<u8>,
 }
 
+/// Map kHz (e.g. 62.5, 7.8) to the nearest bandwidth the SX126x supports.
+fn nearest_bandwidth(khz: f64) -> Result<Bandwidth> {
+    let hz = (khz * 1000.0).round() as u32;
+    let best = Bandwidth::SUPPORTED
+        .into_iter()
+        .min_by_key(|s| s.abs_diff(hz))
+        .expect("non-empty");
+    Bandwidth::new(best)
+}
+
 fn parse_u8(s: &str) -> Result<u8, String> {
     let r = match s.strip_prefix("0x") {
         Some(h) => u8::from_str_radix(h, 16),
@@ -66,12 +76,7 @@ impl ProfileArgs {
         }
         if let Some(bw) = self.bw_khz {
             // 62.5 -> 62500, 7.8 -> 7810 etc.
-            let hz = (bw * 1000.0).round() as u32;
-            let hz = Bandwidth::SUPPORTED
-                .into_iter()
-                .min_by_key(|s| s.abs_diff(hz))
-                .expect("non-empty");
-            m.bandwidth_hz = Bandwidth::new(hz)?;
+            m.bandwidth_hz = nearest_bandwidth(bw)?;
         }
         m.spreading_factor = self.sf.unwrap_or(m.spreading_factor);
         m.coding_rate = self.cr.unwrap_or(m.coding_rate);
@@ -110,6 +115,9 @@ enum Cmd {
         sweep: Option<String>,
         #[arg(long, default_value_t = 60)]
         secs: u64,
+        /// Settle time after retuning before reading RSSI (sweep only).
+        #[arg(long, default_value_t = 12000)]
+        settle_us: u64,
     },
     /// Continuous RX that polls the IRQ register and reports every event,
     /// including preamble/sync/header detection, optionally hopping through
@@ -120,7 +128,13 @@ enum Cmd {
         /// Offsets in kHz to cycle through, e.g. -20,-10,0,10,20.
         #[arg(long, value_delimiter = ',', allow_negative_numbers = true)]
         hop_khz: Vec<f64>,
-        /// Seconds per offset.
+        /// Spreading factors to cycle through, e.g. 7,8,9,10,11,12.
+        #[arg(long, value_delimiter = ',')]
+        sf_list: Vec<u8>,
+        /// Bandwidths in kHz to cycle through, e.g. 62.5,125,250.
+        #[arg(long, value_delimiter = ',')]
+        bw_list: Vec<f64>,
+        /// Seconds per (offset, SF, BW) slot.
         #[arg(long, default_value_t = 4)]
         dwell: u64,
         #[arg(long, default_value_t = 90)]
@@ -165,14 +179,31 @@ fn main() -> Result<()> {
         Cmd::Rssi {
             profile: p,
             sweep,
+            settle_us,
             secs,
-        } => rssi(&mut dev, &p.resolve(&cfg)?, sweep.as_deref(), secs)?,
+        } => rssi(
+            &mut dev,
+            &p.resolve(&cfg)?,
+            sweep.as_deref(),
+            secs,
+            settle_us,
+        )?,
         Cmd::Irqdiag {
             profile: p,
             hop_khz,
+            sf_list,
+            bw_list,
             dwell,
             secs,
-        } => irqdiag(&mut dev, &p.resolve(&cfg)?, &hop_khz, dwell, secs)?,
+        } => irqdiag(
+            &mut dev,
+            &p.resolve(&cfg)?,
+            &hop_khz,
+            &sf_list,
+            &bw_list,
+            dwell,
+            secs,
+        )?,
     }
     Ok(())
 }
@@ -327,7 +358,13 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn rssi(dev: &mut impl Radio, modem: &ModemConfig, sweep: Option<&str>, secs: u64) -> Result<()> {
+fn rssi(
+    dev: &mut impl Radio,
+    modem: &ModemConfig,
+    sweep: Option<&str>,
+    secs: u64,
+    settle_us: u64,
+) -> Result<()> {
     let freqs: Vec<u32> = match sweep {
         None => vec![modem.frequency_hz],
         Some(s) => {
@@ -364,7 +401,7 @@ fn rssi(dev: &mut impl Radio, modem: &ModemConfig, sweep: Option<&str>, secs: u6
                 m.frequency_hz = f;
                 dev.configure(&m)?;
                 dev.start_rx(None)?;
-                std::thread::sleep(Duration::from_micros(1500));
+                std::thread::sleep(Duration::from_micros(settle_us));
             } else {
                 std::thread::sleep(Duration::from_micros(500));
             }
@@ -445,39 +482,65 @@ fn irqdiag(
     dev: &mut impl Radio,
     modem: &ModemConfig,
     hop_khz: &[f64],
+    sfs: &[u8],
+    bws_khz: &[f64],
     dwell: u64,
     secs: u64,
 ) -> Result<()> {
-    let offsets = if hop_khz.is_empty() {
-        vec![0.0]
+    let or = |v: Vec<f64>, d: f64| if v.is_empty() { vec![d] } else { v };
+    let offsets = or(hop_khz.to_vec(), 0.0);
+    let bws = or(
+        bws_khz.to_vec(),
+        f64::from(modem.bandwidth_hz.hz()) / 1000.0,
+    );
+    let sfs = if sfs.is_empty() {
+        vec![modem.spreading_factor]
     } else {
-        hop_khz.to_vec()
+        sfs.to_vec()
     };
+    // Every (offset, sf, bw) combination becomes one dwell slot.
+    let mut variants = Vec::new();
+    for &off in &offsets {
+        for &bw in &bws {
+            for &sf in &sfs {
+                let mut m = modem.clone();
+                m.frequency_hz = (f64::from(modem.frequency_hz) + off * 1000.0).round() as u32;
+                m.bandwidth_hz = nearest_bandwidth(bw)?;
+                m.spreading_factor = sf;
+                m.validate()?;
+                let label = format!("off={off:+.1}kHz sf={sf} bw={bw}");
+                variants.push((m, label));
+            }
+        }
+    }
     let start = Instant::now();
     let end = start + Duration::from_secs(secs);
-    let mut hop = 0usize;
-    let mut m = modem.clone();
-    let tune = |dev: &mut _, off: f64, m: &mut ModemConfig| -> Result<()> {
-        m.frequency_hz = (f64::from(modem.frequency_hz) + off * 1000.0).round() as u32;
+    let mut cur = 0usize;
+    let tune = |dev: &mut _, m: &ModemConfig| -> Result<()> {
         Radio::configure(dev, m)?;
         Radio::start_rx(dev, None)
     };
-    tune(dev, offsets[0], &mut m)?;
-    info!(?offsets, dwell, secs, "IRQ diagnostics (transmit now)");
-    let mut hop_started = Instant::now();
+    tune(dev, &variants[0].0)?;
+    info!(
+        slots = variants.len(),
+        cycle_s = variants.len() as u64 * dwell,
+        secs,
+        "IRQ diagnostics (transmit now)"
+    );
+    let mut slot_started = Instant::now();
     while Instant::now() < end {
-        if offsets.len() > 1 && hop_started.elapsed() >= Duration::from_secs(dwell) {
-            hop = (hop + 1) % offsets.len();
-            tune(dev, offsets[hop], &mut m)?;
-            hop_started = Instant::now();
+        if variants.len() > 1 && slot_started.elapsed() >= Duration::from_secs(dwell) {
+            cur = (cur + 1) % variants.len();
+            tune(dev, &variants[cur].0)?;
+            slot_started = Instant::now();
         }
         let f = dev.poll_irq()?;
         if f.0 != 0 {
             let rssi = dev.rssi_now()?;
             println!(
-                "{:7.3}s off={:+6.1}kHz rssi={:6.1} {}",
+                "{:7.3}s {} rssi={:6.1} {}",
                 start.elapsed().as_secs_f64(),
-                offsets[hop],
+                variants[cur].1,
                 rssi,
                 irq_names(f)
             );

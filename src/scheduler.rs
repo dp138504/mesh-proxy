@@ -128,10 +128,7 @@ impl<R: Radio> Scheduler<R> {
         (s, SchedulerHandles { rx, tx })
     }
 
-    pub fn profiles(&self) -> &[Profile] {
-        &self.profiles
-    }
-
+    #[cfg(test)]
     pub fn stats(&self) -> &[ProfileStats] {
         &self.stats
     }

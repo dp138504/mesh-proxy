@@ -190,4 +190,7 @@ pub trait Radio {
     /// Instantaneous RSSI while in RX.
     fn rssi_now(&mut self) -> Result<f32>;
     fn standby(&mut self) -> Result<()>;
+    /// Read and clear the IRQ status without waiting on DIO1 (diagnostics:
+    /// sees intermediate events that don't drive DIO1).
+    fn poll_irq(&mut self) -> Result<IrqFlags>;
 }

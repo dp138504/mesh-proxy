@@ -372,6 +372,15 @@ impl<H: Hal> Radio for Sx126x<H> {
         self.cmd(op::SET_STANDBY, &[0x00])?;
         self.hal.set_rf_path(RfPath::Off)
     }
+
+    fn poll_irq(&mut self) -> Result<IrqFlags> {
+        let (_, d) = self.read_cmd(op::GET_IRQ_STATUS, 2)?;
+        let flags = u16::from_be_bytes([d[0], d[1]]);
+        if flags != 0 {
+            self.cmd(op::CLEAR_IRQ_STATUS, &flags.to_be_bytes())?;
+        }
+        Ok(IrqFlags(flags))
+    }
 }
 
 #[cfg(test)]

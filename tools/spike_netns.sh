@@ -19,7 +19,7 @@ run_py() {
 case "${1:-}" in
   up)
     mkdir -p "$VFS"
-    docker run -d --name "$NAME" -p 127.0.0.1:4403:4403 -v "$VFS:/vfs" \
+    docker run -d --restart unless-stopped --name "$NAME" -p 127.0.0.1:4403:4403 -v "$VFS:/vfs" \
       --entrypoint meshtasticd "$IMG" -s -d /vfs -h AABBCCDDEEFF >/dev/null
     sleep 6
     meshtastic --host localhost --set lora.region US --set network.enabled_protocols 1

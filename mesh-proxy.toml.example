@@ -1,0 +1,40 @@
+# mesh-proxy configuration
+#
+# Hardware defaults are for the MeshAdv-Pi E22-900M30S HAT, taken from
+# meshtasticd's available.d/lora-MeshAdv-900M30S.yaml.
+
+[radio]
+spi_bus = 0
+spi_hz = 8000000
+tcxo_voltage = 1.8      # E22 modules power their TCXO from DIO3
+dio2_rf_switch = false  # the 30S uses TXEN/RXEN below instead
+# Chip output power. The E22-900M30S has an external PA: 22 here is ~30 dBm
+# at the antenna. Stay within your region's limits.
+tx_power_dbm = 22
+rx_boosted_gain = true
+
+[radio.pins]  # BCM GPIO numbers
+cs = 21
+irq = 16      # DIO1
+busy = 20
+reset = 18
+txen = 13
+rxen = 12
+
+# Meshtastic, US region, LongFast preset, default primary channel slot.
+[profiles.meshtastic]
+frequency_hz = 906875000
+bandwidth_hz = 250000
+spreading_factor = 11
+coding_rate = 5
+sync_word = 0x2B
+preamble_len = 16
+
+# MeshCore, US recommended settings.
+[profiles.meshcore]
+frequency_hz = 910525000
+bandwidth_hz = 62500
+spreading_factor = 7
+coding_rate = 5
+sync_word = 0x12
+preamble_len = 16

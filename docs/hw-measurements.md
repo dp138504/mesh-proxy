@@ -43,3 +43,17 @@ PREAMBLE → HEADER_VALID → RX_DONE.
 - Retune from STDBY_XOSC. From STDBY_RC, RX only starts after the TCXO delay.
 - Instantaneous RSSI needs ~10 ms after an RX start to settle.
 - A MeshCore companion (RAK4631) only applied changed radio settings after a power cycle.
+
+## Phase 2: CAD scheduler on both profiles
+
+`mesh-proxy run` (MeshCore + Meshtastic, det_peak 26 for SF11), 2026-12-04:
+
+- 33–35 ms per pass, zero CAD errors and zero stuck RX in more than 5 minutes.
+- Live traffic over 2.5 min:
+  - MeshCore: 5 of 6 frames received (3 group text, 2 adverts). The missed one left no
+    CRC or header error, consistent with overlapping a LongFast frame.
+  - Meshtastic: 4 messages received, plus 1 implicit-ACK retransmission by the sender.
+- Meshtastic false positives at det_peak 26: about 5 per 10 s (~3.5% airtime), but the rate
+  varies a lot between runs. det_peak 25 gave up to 20 per 10 s.
+- Preamble time including sync symbols is longer than the bare preamble: LongFast 166 ms,
+  MeshCore 74 ms. Both comfortably exceed the pass time.

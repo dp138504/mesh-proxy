@@ -85,48 +85,74 @@ fn cad(dev: &mut impl Radio, cfg: &Config, profile: &str) -> Result<()> {
     let modem = cfg.profile(profile)?;
     dev.configure(modem)?;
     let params = CadParams::for_sf(modem.spreading_factor);
-    // Long enough to cover the rest of the preamble plus the header.
-    let rx_timeout = modem.symbol_time() * (u32::from(modem.preamble_len) + 24);
+    // The RX timer stops once a preamble locks, so this only bounds how long
+    // a CAD false positive keeps us listening.
+    let rx_timeout = modem.symbol_time() * 8;
+    let rx_deadline = modem.symbol_time() * 600; // > longest frame
     info!(profile, ?params, ?rx_timeout, "CAD loop (Ctrl-C to stop)");
-    let (mut cads, mut hits, mut pkts) = (0u64, 0u64, 0u64);
-    let mut cad_time = Duration::ZERO;
+    #[derive(Default)]
+    struct Stats {
+        cads: u64,
+        hits: u64,
+        pkts: u64,
+        crc_err: u64,
+        hdr_err: u64,
+        timeouts: u64,
+        cad_time: Duration,
+        rx_time: Duration,
+    }
+    let mut s = Stats::default();
     let mut last = Instant::now();
     loop {
         let t0 = Instant::now();
         dev.start_cad(params)?;
         let irq = dev.wait_irq(Duration::from_millis(500))?.unwrap_or_default();
-        cad_time += t0.elapsed();
-        cads += 1;
+        s.cad_time += t0.elapsed();
+        s.cads += 1;
         if !irq.has(IrqFlags::CAD_DONE) {
             warn!(irq = format!("{:#06x}", irq.0), "CAD did not complete");
         } else if irq.has(IrqFlags::CAD_DETECTED) {
-            hits += 1;
+            s.hits += 1;
+            let t1 = Instant::now();
             dev.start_rx(Some(rx_timeout))?;
-            let deadline = modem.symbol_time() * 600; // > max LongFast frame
-            if let Some(rx) = dev.wait_irq(deadline)? {
-                if rx.has(IrqFlags::RX_DONE) {
+            match dev.wait_irq(rx_deadline)? {
+                Some(rx) if rx.has(IrqFlags::RX_DONE) => {
                     let pkt = dev.read_packet(rx)?;
-                    pkts += 1;
+                    if pkt.crc_ok {
+                        s.pkts += 1;
+                    } else {
+                        s.crc_err += 1;
+                    }
                     println!(
-                        "{profile} len={:3} rssi={:6.1} snr={:5.1} crc={}",
+                        "{profile} len={:3} rssi={:6.1} snr={:5.1} crc={} {}",
                         pkt.data.len(),
                         pkt.rssi_dbm,
                         pkt.snr_db,
-                        if pkt.crc_ok { "ok" } else { "BAD" }
+                        if pkt.crc_ok { "ok " } else { "BAD" },
+                        hex(&pkt.data)
                     );
                 }
+                Some(rx) if rx.has(IrqFlags::HEADER_ERR) => s.hdr_err += 1,
+                Some(rx) if rx.has(IrqFlags::TIMEOUT) => s.timeouts += 1,
+                other => warn!(?other, "RX ended without a result"),
             }
             dev.standby()?;
+            s.rx_time += t1.elapsed();
         }
         if last.elapsed() >= Duration::from_secs(10) {
             info!(
-                cads,
-                hits,
-                pkts,
-                avg_cad_us = (cad_time.as_micros() / u128::from(cads.max(1))) as u64,
+                cads = s.cads,
+                hits = s.hits,
+                pkts = s.pkts,
+                crc_err = s.crc_err,
+                hdr_err = s.hdr_err,
+                false_pos = s.timeouts,
+                avg_cad_us = (s.cad_time.as_micros() / u128::from(s.cads.max(1))) as u64,
+                rx_ms = s.rx_time.as_millis() as u64,
                 "CAD stats"
             );
-            (cads, hits, pkts, cad_time, last) = (0, 0, 0, Duration::ZERO, Instant::now());
+            s = Stats::default();
+            last = Instant::now();
         }
     }
 }

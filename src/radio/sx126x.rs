@@ -30,6 +30,7 @@ mod op {
     pub const CALIBRATE_IMAGE: u8 = 0x98;
     pub const SET_DIO2_AS_RF_SWITCH_CTRL: u8 = 0x9D;
     pub const SET_CAD: u8 = 0xC5;
+    pub const STOP_TIMER_ON_PREAMBLE: u8 = 0x9F;
     pub const GET_STATUS: u8 = 0xC0;
     pub const SET_DIO_IRQ_PARAMS: u8 = 0x08;
     pub const CLEAR_IRQ_STATUS: u8 = 0x02;
@@ -56,6 +57,14 @@ mod reg {
 
 const BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 const IRQ_ALL: u16 = 0x03FF;
+/// Only operation-ending events wake DIO1; intermediate ones (preamble,
+/// header valid) stay readable in the status register but don't interrupt.
+const IRQ_DIO1: u16 = IrqFlags::TX_DONE
+    | IrqFlags::RX_DONE
+    | IrqFlags::HEADER_ERR
+    | IrqFlags::CRC_ERR
+    | IrqFlags::CAD_DONE
+    | IrqFlags::TIMEOUT;
 const PACKET_TYPE_LORA: u8 = 0x01;
 
 /// Datasheet table 13-47 bandwidth codes.
@@ -158,8 +167,12 @@ impl<H: Hal> Sx126x<H> {
             dev.write_reg(reg::RX_GAIN, &[0x96])?;
         }
         let [m1, m0] = IRQ_ALL.to_be_bytes();
-        dev.cmd(op::SET_DIO_IRQ_PARAMS, &[m1, m0, m1, m0, 0, 0, 0, 0])?;
+        let [d1, d0] = IRQ_DIO1.to_be_bytes();
+        dev.cmd(op::SET_DIO_IRQ_PARAMS, &[m1, m0, d1, d0, 0, 0, 0, 0])?;
         dev.cmd(op::CLEAR_IRQ_STATUS, &[m1, m0])?;
+        // RX timeouts then only bound the wait for a preamble: once one is
+        // detected the frame is received in full. Keeps CAD false positives cheap.
+        dev.cmd(op::STOP_TIMER_ON_PREAMBLE, &[0x01])?;
         Ok(dev)
     }
 
@@ -394,6 +407,18 @@ mod tests {
         assert_eq!(sent_with(&dev, op::SET_PA_CONFIG), vec![vec![0x95, 0x04, 0x07, 0x00, 0x01]]);
         assert_eq!(sent_with(&dev, op::SET_TX_PARAMS), vec![vec![0x8E, 22, 0x04]]);
         assert!(sent_with(&dev, op::SET_DIO2_AS_RF_SWITCH_CTRL).is_empty());
+        assert_eq!(sent_with(&dev, op::STOP_TIMER_ON_PREAMBLE), vec![vec![0x9F, 0x01]]);
+    }
+
+    #[test]
+    fn dio1_only_fires_on_terminal_irqs() {
+        let (dev, _) = setup();
+        let p = &sent_with(&dev, op::SET_DIO_IRQ_PARAMS)[0];
+        assert_eq!(u16::from_be_bytes([p[1], p[2]]), IRQ_ALL);
+        let dio1 = u16::from_be_bytes([p[3], p[4]]);
+        assert_eq!(dio1 & (IrqFlags::PREAMBLE_DETECTED | IrqFlags::HEADER_VALID), 0);
+        assert_ne!(dio1 & IrqFlags::RX_DONE, 0);
+        assert_ne!(dio1 & IrqFlags::CAD_DONE, 0);
     }
 
     #[test]

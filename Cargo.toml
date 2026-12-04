@@ -1,0 +1,12 @@
+[package]
+name = "mesh-proxy"
+version = "0.1.0"
+edition = "2021"
+description = "Share one SX1262 LoRa radio between meshtasticd and MeshCore"
+
+[dependencies]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

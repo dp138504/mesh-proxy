@@ -39,4 +39,4 @@ bandwidth_hz = 62500
 spreading_factor = 7
 coding_rate = 5
 sync_word = 0x12
-preamble_len = 16
+preamble_len = 32  # MeshCore uses 32 for SF<=8, 16 above

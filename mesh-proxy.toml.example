@@ -47,3 +47,13 @@ spreading_factor = 7
 coding_rate = 5
 sync_word = 0x12
 preamble_len = 32  # MeshCore uses 32 for SF<=8, 16 above
+
+# Bridge to meshtasticd's UDP "mesh over LAN" (run meshtasticd with
+# `Lora: Module: sim` and network.enabled_protocols = 1).
+[meshtastic]
+profile = "meshtastic"
+# group = "224.0.0.69"
+# port = 4403
+# interface = "0.0.0.0"         # IP of the interface to join the group on
+# allowed_sources = ["127.0.0.1"]  # empty = any host on the LAN
+# node_num = 0xccddeeff         # learned from meshtasticd's traffic if unset

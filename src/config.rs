@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::meshtastic::MeshtasticConfig;
 use crate::radio::ModemConfig;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -14,6 +15,8 @@ pub struct Config {
     pub radio: RadioHw,
     /// Named modem profiles, e.g. `meshtastic` and `meshcore`.
     pub profiles: BTreeMap<String, ModemConfig>,
+    /// Bridge to meshtasticd over UDP multicast.
+    pub meshtastic: Option<MeshtasticConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

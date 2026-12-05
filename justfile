@@ -21,4 +21,4 @@ install-pi: deb
     set -eu
     deb=$(ls -t target/debian/mesh-proxy_*_arm64.deb | head -1)
     scp -q "$deb" {{pi}}:/tmp/
-    ssh {{pi}} "sudo apt-get install -y --reinstall /tmp/$(basename "$deb")"
+    ssh {{pi}} "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall /tmp/$(basename "$deb")"

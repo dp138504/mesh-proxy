@@ -56,6 +56,7 @@ pub struct Bridge {
     modem: Modem,
     noise: Arc<NoiseFloor>,
     no_tx: bool,
+    pty: Arc<pty::Pty>,
 }
 
 /// MeshCore packet header: route type in bits 0-1, payload type in bits 2-5.
@@ -72,14 +73,24 @@ impl Bridge {
         tx_power_dbm: i8,
         noise: Arc<NoiseFloor>,
         no_tx: bool,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        // Opened here so the link exists as soon as the bridge does (and
+        // serve can tell systemd it is ready). Needs a tokio runtime.
+        let pty = Arc::new(pty::Pty::open(
+            &cfg.link,
+            &pty::Access {
+                group: cfg.group.clone(),
+                mode: cfg.mode,
+            },
+        )?);
+        Ok(Self {
             cfg,
             profile,
             modem: Modem::new(modem.clone(), tx_power_dbm),
             noise,
             no_tx,
-        }
+            pty,
+        })
     }
 
     fn readings(&self) -> Readings {
@@ -96,13 +107,7 @@ impl Bridge {
         mut air_rx: mpsc::UnboundedReceiver<RxFrame>,
         radio_tx: mpsc::UnboundedSender<TxRequest>,
     ) -> Result<()> {
-        let pty = Arc::new(pty::Pty::open(
-            &self.cfg.link,
-            &pty::Access {
-                group: self.cfg.group.clone(),
-                mode: self.cfg.mode,
-            },
-        )?);
+        let pty = self.pty.clone();
         info!(
             link = %self.cfg.link.display(),
             pty = %pty.slave_path().display(),
@@ -256,7 +261,8 @@ mod tests {
             22,
             noise,
             false,
-        );
+        )
+        .unwrap();
         let (air_tx, air_rx) = mpsc::unbounded_channel();
         let (radio_tx, mut radio_rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(bridge.run(air_rx, radio_tx));

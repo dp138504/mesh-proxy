@@ -1,6 +1,7 @@
 mod config;
 mod meshcore;
 mod meshtastic;
+mod notify;
 mod radio;
 mod scheduler;
 
@@ -798,9 +799,11 @@ fn serve(dev: Sx126x<RppalHal>, cfg: &Config, no_tx: bool, stats_secs: u64) -> R
                 cfg.radio.tx_power_dbm,
                 noise.clone(),
                 no_tx,
-            );
+            )?;
             bridges.spawn(bridge.run(air_rx, tx.clone()));
         }
+        // The KISS link exists now; let systemd start the hosts.
+        notify::ready();
         // Route received frames to the bridge that owns each profile.
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {

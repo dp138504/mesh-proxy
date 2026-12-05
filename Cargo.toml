@@ -7,9 +7,12 @@ description = "Share one SX1262 LoRa radio between meshtasticd and MeshCore"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+prost = "0.14.6"
+rand = "0.10.4"
 rppal = "0.22.1"
 serde = { version = "1.0.229", features = ["derive"] }
-tokio = { version = "1.54.1", features = ["sync"] }
+socket2 = "0.6.5"
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1.2.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

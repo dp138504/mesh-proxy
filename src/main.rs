@@ -1,4 +1,5 @@
 mod config;
+mod meshtastic;
 mod radio;
 mod scheduler;
 
@@ -15,7 +16,7 @@ use config::Config;
 use radio::hal::RppalHal;
 use radio::sx126x::Sx126x;
 use radio::{Bandwidth, IrqFlags, ModemConfig, Radio};
-use scheduler::{Profile, Scheduler, SchedulerOptions};
+use scheduler::{Profile, Scheduler, SchedulerHandles, SchedulerOptions};
 
 #[derive(Parser)]
 #[command(version, about = "Share one SX1262 between meshtasticd and MeshCore")]
@@ -132,6 +133,15 @@ enum Cmd {
         #[arg(long, default_value_t = 12000)]
         settle_us: u64,
     },
+    /// Run the proxy: radio scheduler plus the configured daemon bridges.
+    Serve {
+        /// Log what would be transmitted instead of transmitting.
+        #[arg(long)]
+        no_tx: bool,
+        /// Seconds between scheduler stats log lines.
+        #[arg(long, default_value_t = 300)]
+        stats_secs: u64,
+    },
     /// Run the CAD scheduler over several profiles and print every frame.
     Run {
         /// Profiles to scan, in order (default: all in the config).
@@ -226,6 +236,7 @@ fn main() -> Result<()> {
             secs,
             settle_us,
         )?,
+        Cmd::Serve { no_tx, stats_secs } => serve(dev, &cfg, no_tx, stats_secs)?,
         Cmd::Run {
             profiles,
             secs,
@@ -728,4 +739,56 @@ fn describe_frame(profile: &str, d: &[u8]) -> String {
         }
         _ => String::new(),
     }
+}
+
+fn serve(dev: Sx126x<RppalHal>, cfg: &Config, no_tx: bool, stats_secs: u64) -> Result<()> {
+    let Some(mt_cfg) = cfg.meshtastic.clone() else {
+        anyhow::bail!("no bridges configured (add a [meshtastic] section)");
+    };
+    let profiles = vec![Profile {
+        name: mt_cfg.profile.clone(),
+        modem: cfg.profile(&mt_cfg.profile)?.clone(),
+    }];
+    let mt_id = 0;
+    let mt_modem = profiles[mt_id].modem.clone();
+    let (sched, h) = Scheduler::new(dev, profiles.clone(), SchedulerOptions::default());
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let shutdown = shutdown.clone();
+        std::thread::Builder::new()
+            .name("radio".into())
+            .spawn(move || sched.run(shutdown, Duration::from_secs(stats_secs)))?
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = rt.block_on(async {
+        let SchedulerHandles { mut rx, tx } = h;
+        // Route received frames to the bridge that owns each profile.
+        let (mt_air_tx, mt_air_rx) = tokio::sync::mpsc::unbounded_channel();
+        let routes = [mt_air_tx];
+        tokio::spawn(async move {
+            while let Some(frame) = rx.recv().await {
+                if let Some(route) = routes.get(frame.profile) {
+                    let _ = route.send(frame);
+                }
+            }
+        });
+        let bridge = meshtastic::Bridge::new(mt_cfg, mt_id, &mt_modem, no_tx);
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            r = bridge.run(mt_air_rx, tx) => r,
+            _ = tokio::signal::ctrl_c() => {
+                info!("interrupted, shutting down");
+                Ok(())
+            }
+            _ = term.recv() => {
+                info!("terminated, shutting down");
+                Ok(())
+            }
+        }
+    });
+    shutdown.store(true, Ordering::Relaxed);
+    worker.join().expect("radio thread panicked")?;
+    result
 }

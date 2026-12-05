@@ -775,10 +775,15 @@ fn serve(dev: Sx126x<RppalHal>, cfg: &Config, no_tx: bool, stats_secs: u64) -> R
             }
         });
         let bridge = meshtastic::Bridge::new(mt_cfg, mt_id, &mt_modem, no_tx);
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         tokio::select! {
             r = bridge.run(mt_air_rx, tx) => r,
             _ = tokio::signal::ctrl_c() => {
-                info!("shutting down");
+                info!("interrupted, shutting down");
+                Ok(())
+            }
+            _ = term.recv() => {
+                info!("terminated, shutting down");
                 Ok(())
             }
         }

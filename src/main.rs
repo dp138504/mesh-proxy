@@ -98,6 +98,8 @@ impl ProfileArgs {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Validate the config file and exit, without touching the radio.
+    Check,
     /// Reset the radio and print chip status, to check wiring.
     Probe,
     /// Receive continuously on one profile and print every frame.
@@ -193,9 +195,13 @@ fn main() -> Result<()> {
     if let Some(d) = cli.tcxo_delay_us {
         cfg.radio.tcxo_delay_us = d;
     }
+    if let Cmd::Check = cli.cmd {
+        return check(&cfg);
+    }
     let mut dev = Sx126x::new(PiHal::open(&cfg.radio)?, &cfg.radio)?;
 
     match cli.cmd {
+        Cmd::Check => unreachable!("handled before opening the radio"),
         Cmd::Probe => {
             let p = dev.probe()?;
             let mode = (p.status >> 4) & 0x7;
@@ -835,4 +841,27 @@ fn serve(dev: Sx126x<PiHal>, cfg: &Config, no_tx: bool, stats_secs: u64) -> Resu
     shutdown.store(true, Ordering::Relaxed);
     worker.join().expect("radio thread panicked")?;
     result
+}
+
+/// Validate the bridges' profile references and print a summary.
+fn check(cfg: &Config) -> Result<()> {
+    let mut bridges = Vec::new();
+    if let Some(m) = &cfg.meshtastic {
+        cfg.profile(&m.profile)?;
+        bridges.push(format!("meshtastic ({})", m.profile));
+    }
+    if let Some(m) = &cfg.meshcore {
+        cfg.profile(&m.profile)?;
+        bridges.push(format!("meshcore ({}, {})", m.profile, m.link.display()));
+    }
+    println!(
+        "config OK: profiles {:?}; bridges: {}",
+        cfg.profiles.keys().collect::<Vec<_>>(),
+        if bridges.is_empty() {
+            "none".into()
+        } else {
+            bridges.join(", ")
+        }
+    );
+    Ok(())
 }

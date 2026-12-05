@@ -2,3 +2,4 @@
 //! speaking the MeshCore KISS modem protocol over a pty.
 
 pub mod kiss;
+pub mod modem;

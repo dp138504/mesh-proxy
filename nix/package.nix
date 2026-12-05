@@ -25,6 +25,7 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = manifest.description;
+    license = lib.licenses.mit;
     mainProgram = "mesh-proxy";
     platforms = lib.platforms.linux;
   };

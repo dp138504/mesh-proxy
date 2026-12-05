@@ -1,4 +1,4 @@
-# Install as /etc/systemd/system/mesh-proxy.service (deploy/install.sh does this).
+# Installed by the mesh-proxy .deb (`just deb`).
 [Unit]
 Description=mesh-proxy: one SX1262 shared by meshtasticd and MeshCore
 # The multicast join needs an interface; the KISS host needs our pty.
@@ -9,7 +9,7 @@ Before=meshtasticd.service openhop-repeater.service
 [Service]
 # READY=1 is sent once the radio is up and the KISS link exists.
 Type=notify
-ExecStart=/usr/local/bin/mesh-proxy -c /etc/mesh-proxy/mesh-proxy.toml serve
+ExecStart=/usr/bin/mesh-proxy -c /etc/mesh-proxy/mesh-proxy.toml serve
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10

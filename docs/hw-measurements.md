@@ -71,3 +71,20 @@ PREAMBLE → HEADER_VALID → RX_DONE.
   learned only from fresh originals (hop_limit == hop_start, relay_node == from's low byte).
 - Without an implicit ACK, meshtasticd retransmits its own broadcast up to 3 times. That
   matches firmware behaviour.
+
+## Phase 4: MeshCore KISS modem
+
+`mesh-proxy serve` with openhop_repeater 1.1.3 (`radio_type: kiss`, port = the pty link) on the
+same Pi, both bridges active, 2026-12-05:
+
+- Handshake: connect, SetRadio (matched the profile), version, device name and every getter
+  answered in 1.25 s. GetIdentity returns UnknownCmd, which the wrapper tolerates.
+- With `--no-tx`: 5 of 5 frames from a companion reached the repeater (3 group texts,
+  a zero-hop advert and a flood advert). It repeated the floods and not the zero-hop advert.
+- With TX on: 2 group texts and 2 flood adverts were received and repeated over the air
+  0.2–1.4 s later (214–459 ms airtime). The companion showed "heard 1 repeat".
+- One earlier flood advert was not heard at all, consistent with overlapping a LongFast frame.
+- Noise floor reads about −81 dBm (MeshCore) and −76 dBm (LongFast). `rssi` agrees, so the
+  reading reflects the local RF and front-end gain, not the sampling.
+- The pty is created by root (serve runs under sudo), so the host must run as root or be
+  given access. Packaging needs to handle this.

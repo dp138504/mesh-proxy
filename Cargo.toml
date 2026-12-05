@@ -7,7 +7,8 @@ description = "Share one SX1262 LoRa radio between meshtasticd and MeshCore"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
-nix = { version = "0.32.0", features = ["term", "fs"] }
+gpiocdev = "0.8.0"
+nix = { version = "0.32.0", features = ["term", "fs", "user"] }
 prost = "0.14.6"
 rand = "0.10.4"
 rppal = "0.22.1"
@@ -22,3 +23,34 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 lto = true
 codegen-units = 1
 strip = true
+
+[package.metadata.deb]
+maintainer = "Dylan Pitts <pitts.dylan@gmail.com>"
+section = "net"
+priority = "optional"
+maintainer-scripts = "deploy/debian"
+# Each bridge is optional, and both daemons need config changes (see README).
+suggests = "meshtasticd, openhop-repeater"
+extended-description = """\
+Owns an SX1262 LoRa radio (e.g. the MeshAdv-Pi HAT), scans the Meshtastic \
+and MeshCore channels with CAD, and bridges each to its daemon: meshtasticd \
+over UDP multicast, openhop_repeater through an emulated KISS modem on a pty."""
+assets = [
+    ["target/release/mesh-proxy", "usr/bin/", "755"],
+    ["mesh-proxy.toml.example", "etc/mesh-proxy/mesh-proxy.toml", "644"],
+    ["mesh-proxy.toml.example", "usr/share/doc/mesh-proxy/examples/mesh-proxy.toml", "644"],
+    ["deploy/meshtasticd.service.d/mesh-proxy.conf", "usr/lib/systemd/system/meshtasticd.service.d/mesh-proxy.conf", "644"],
+    ["deploy/openhop-repeater.service.d/mesh-proxy.conf", "usr/lib/systemd/system/openhop-repeater.service.d/mesh-proxy.conf", "644"],
+    ["deploy/meshtasticd/mesh-proxy-sim.yaml", "usr/share/doc/mesh-proxy/examples/meshtasticd-mesh-proxy-sim.yaml", "644"],
+    ["deploy/openhop/config-kiss.yaml", "usr/share/doc/mesh-proxy/examples/openhop-config-kiss.yaml", "644"],
+    ["README.md", "usr/share/doc/mesh-proxy/", "644"],
+    ["docs/hw-measurements.md", "usr/share/doc/mesh-proxy/", "644"],
+]
+conf-files = ["/etc/mesh-proxy/mesh-proxy.toml"]
+
+[package.metadata.deb.systemd-units]
+unit-scripts = "deploy"
+unit-name = "mesh-proxy"
+enable = true
+start = true
+restart-after-upgrade = true

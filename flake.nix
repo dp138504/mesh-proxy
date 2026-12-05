@@ -29,6 +29,7 @@
           aarch64Cc
           pkgs.protobuf
           pkgs.cargo-nextest
+          pkgs.cargo-deb
           pkgs.just
           pkgs.socat
           (pkgs.python3.withPackages (ps: [ ps.protobuf ps.meshtastic ps.cryptography ]))

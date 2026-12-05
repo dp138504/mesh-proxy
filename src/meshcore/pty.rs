@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use nix::fcntl::{fcntl, open, FcntlArg, OFlag};
 use nix::pty::{grantpt, posix_openpt, ptsname_r, unlockpt, PtyMaster};
-use nix::sys::stat::Mode;
+use nix::sys::stat::{fchmod, Mode};
 use nix::sys::termios::{cfmakeraw, tcgetattr, tcsetattr, SetArg};
+use nix::unistd::{fchown, Group};
 use tokio::io::unix::AsyncFd;
 use tracing::warn;
 
@@ -27,6 +28,14 @@ impl AsFd for Master {
     }
 }
 
+/// Who may open the slave (the host usually runs as another user).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Access {
+    /// Group to own the slave; `None` keeps the kernel's default (tty).
+    pub group: Option<String>,
+    pub mode: u32,
+}
+
 pub struct Pty {
     master: AsyncFd<Master>,
     /// Held open so the master never reads EIO while no host is attached,
@@ -38,7 +47,7 @@ pub struct Pty {
 
 impl Pty {
     /// Open a pty in raw mode and point `link` at its slave.
-    pub fn open(link: &Path) -> Result<Self> {
+    pub fn open(link: &Path, access: &Access) -> Result<Self> {
         let master = posix_openpt(OFlag::O_RDWR | OFlag::O_NOCTTY).context("posix_openpt")?;
         grantpt(&master).context("grantpt")?;
         unlockpt(&master).context("unlockpt")?;
@@ -50,6 +59,15 @@ impl Pty {
         let mut t = tcgetattr(&slave)?;
         cfmakeraw(&mut t);
         tcsetattr(&slave, SetArg::TCSANOW, &t)?;
+
+        if let Some(name) = &access.group {
+            let group =
+                Group::from_name(name)?.with_context(|| format!("no group named {name:?}"))?;
+            fchown(&slave, None, Some(group.gid))
+                .with_context(|| format!("giving {} to group {name}", slave_path.display()))?;
+        }
+        fchmod(&slave, Mode::from_bits_truncate(access.mode))
+            .with_context(|| format!("chmod {:o} {}", access.mode, slave_path.display()))?;
 
         let flags = OFlag::from_bits_retain(fcntl(&master, FcntlArg::F_GETFL)?);
         fcntl(&master, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
@@ -126,7 +144,16 @@ mod tests {
     async fn bytes_flow_both_ways_through_the_link() {
         let dir = std::env::temp_dir().join(format!("mesh-proxy-pty-{}", std::process::id()));
         let link = dir.join("kiss");
-        let pty = Pty::open(&link).unwrap();
+        let group = Group::from_gid(nix::unistd::getgid()).unwrap().unwrap();
+        let access = Access {
+            group: Some(group.name.clone()),
+            mode: 0o600,
+        };
+        let pty = Pty::open(&link, &access).unwrap();
+        let meta = std::fs::metadata(pty.slave_path()).unwrap();
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(meta.gid(), group.gid.as_raw());
         assert_eq!(std::fs::read_link(&link).unwrap(), pty.slave_path());
 
         let mut host = std::fs::OpenOptions::new()

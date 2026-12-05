@@ -26,6 +26,12 @@ pub struct MeshCoreConfig {
     /// Symlink to the pty, for the host's serial `port` setting.
     #[serde(default = "default_link")]
     pub link: PathBuf,
+    /// Group given access to the pty. openhop's installer runs it as user
+    /// `repeater` in `dialout`, the usual group for serial ports.
+    #[serde(default = "default_group")]
+    pub group: Option<String>,
+    #[serde(default = "default_mode")]
+    pub mode: u32,
 }
 
 fn default_profile() -> String {
@@ -33,6 +39,12 @@ fn default_profile() -> String {
 }
 fn default_link() -> PathBuf {
     "/run/mesh-proxy/meshcore-kiss".into()
+}
+fn default_group() -> Option<String> {
+    Some("dialout".into())
+}
+fn default_mode() -> u32 {
+    0o660
 }
 
 /// Frames waiting for a slow (or absent) host before new ones are dropped.
@@ -44,6 +56,7 @@ pub struct Bridge {
     modem: Modem,
     noise: Arc<NoiseFloor>,
     no_tx: bool,
+    pty: Arc<pty::Pty>,
 }
 
 /// MeshCore packet header: route type in bits 0-1, payload type in bits 2-5.
@@ -60,14 +73,24 @@ impl Bridge {
         tx_power_dbm: i8,
         noise: Arc<NoiseFloor>,
         no_tx: bool,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        // Opened here so the link exists as soon as the bridge does (and
+        // serve can tell systemd it is ready). Needs a tokio runtime.
+        let pty = Arc::new(pty::Pty::open(
+            &cfg.link,
+            &pty::Access {
+                group: cfg.group.clone(),
+                mode: cfg.mode,
+            },
+        )?);
+        Ok(Self {
             cfg,
             profile,
             modem: Modem::new(modem.clone(), tx_power_dbm),
             noise,
             no_tx,
-        }
+            pty,
+        })
     }
 
     fn readings(&self) -> Readings {
@@ -84,7 +107,7 @@ impl Bridge {
         mut air_rx: mpsc::UnboundedReceiver<RxFrame>,
         radio_tx: mpsc::UnboundedSender<TxRequest>,
     ) -> Result<()> {
-        let pty = Arc::new(pty::Pty::open(&self.cfg.link)?);
+        let pty = self.pty.clone();
         info!(
             link = %self.cfg.link.display(),
             pty = %pty.slave_path().display(),
@@ -227,6 +250,8 @@ mod tests {
         let kiss_cfg = MeshCoreConfig {
             profile: "meshcore".into(),
             link: dir.join("kiss"),
+            group: None,
+            mode: 0o600,
         };
         let noise = Arc::new(NoiseFloor::new(1));
         let bridge = Bridge::new(
@@ -236,7 +261,8 @@ mod tests {
             22,
             noise,
             false,
-        );
+        )
+        .unwrap();
         let (air_tx, air_rx) = mpsc::unbounded_channel();
         let (radio_tx, mut radio_rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(bridge.run(air_rx, radio_tx));

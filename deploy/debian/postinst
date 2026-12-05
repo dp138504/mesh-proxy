@@ -1,0 +1,5 @@
+#!/bin/sh
+# cargo-deb replaces the token below with the systemd enable/start fragments.
+set -e
+
+#DEBHELPER#

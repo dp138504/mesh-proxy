@@ -1,6 +1,7 @@
 mod config;
 mod meshcore;
 mod meshtastic;
+mod notify;
 mod radio;
 mod scheduler;
 
@@ -14,7 +15,7 @@ use clap::{Parser, Subcommand};
 use tracing::{info, warn};
 
 use config::Config;
-use radio::hal::RppalHal;
+use radio::hal::PiHal;
 use radio::sx126x::Sx126x;
 use radio::{Bandwidth, IrqFlags, ModemConfig, Radio};
 use scheduler::{Profile, ProfileId, Scheduler, SchedulerHandles, SchedulerOptions};
@@ -192,7 +193,7 @@ fn main() -> Result<()> {
     if let Some(d) = cli.tcxo_delay_us {
         cfg.radio.tcxo_delay_us = d;
     }
-    let mut dev = Sx126x::new(RppalHal::open(&cfg.radio)?, &cfg.radio)?;
+    let mut dev = Sx126x::new(PiHal::open(&cfg.radio)?, &cfg.radio)?;
 
     match cli.cmd {
         Cmd::Probe => {
@@ -639,7 +640,7 @@ fn irqdiag(
 }
 
 fn run(
-    dev: Sx126x<RppalHal>,
+    dev: Sx126x<PiHal>,
     cfg: &Config,
     names: &[String],
     secs: Option<u64>,
@@ -742,7 +743,7 @@ fn describe_frame(profile: &str, d: &[u8]) -> String {
     }
 }
 
-fn serve(dev: Sx126x<RppalHal>, cfg: &Config, no_tx: bool, stats_secs: u64) -> Result<()> {
+fn serve(dev: Sx126x<PiHal>, cfg: &Config, no_tx: bool, stats_secs: u64) -> Result<()> {
     if cfg.meshtastic.is_none() && cfg.meshcore.is_none() {
         anyhow::bail!("no bridges configured (add [meshtastic] and/or [meshcore])");
     }
@@ -798,9 +799,11 @@ fn serve(dev: Sx126x<RppalHal>, cfg: &Config, no_tx: bool, stats_secs: u64) -> R
                 cfg.radio.tx_power_dbm,
                 noise.clone(),
                 no_tx,
-            );
+            )?;
             bridges.spawn(bridge.run(air_rx, tx.clone()));
         }
+        // The KISS link exists now; let systemd start the hosts.
+        notify::ready();
         // Route received frames to the bridge that owns each profile.
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {

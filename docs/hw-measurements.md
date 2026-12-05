@@ -88,3 +88,18 @@ same Pi, both bridges active, 2026-12-05:
   reading reflects the local RF and front-end gain, not the sampling.
 - The pty is created by root (serve runs under sudo), so the host must run as root or be
   given access. Packaging needs to handle this.
+
+## Phase 5: packaging and boot
+
+Installed from the .deb on the Pi 5, 2026-12-05:
+
+- Cold boot: mesh-proxy reaches READY (`Type=notify`) 66 ms after starting, then
+  meshtasticd starts after it. There were no restarts, and the pty came up `root:dialout 0660`.
+- Kernel 6.12.115 numbers the RP1 GPIO controller `gpiochip15` (with no `gpiochip0`).
+  rppal 0.22.1, which is archived, stops at the first missing `/dev/gpiochipN`, so GPIO now goes
+  through gpiocdev, which finds the chip by label. Pass time is unchanged (34.3 ms), with 0 CAD
+  errors in the first 5 minutes after boot.
+- openhop_repeater running as an ordinary user in `dialout` reconnects to the new pty after
+  `systemctl restart mesh-proxy` (about 2 s), after a SIGKILL plus systemd restart (about 9 s),
+  and after a package upgrade. With `BindsTo=` it was left stopped after a crash, so the
+  drop-in uses `Wants=` + `After=`.

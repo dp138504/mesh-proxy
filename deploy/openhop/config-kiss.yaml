@@ -1,0 +1,16 @@
+# Merge into /etc/openhop_repeater/config.yaml. The radio values must match
+# mesh-proxy's [profiles.meshcore]; mesh-proxy keeps its own if they differ
+# (and logs a warning).
+radio_type: kiss
+kiss:
+  port: /run/mesh-proxy/meshcore-kiss
+  baud_rate: 115200        # ignored by a pty
+  kiss_persistence: 255    # mesh-proxy does its own listen-before-talk
+  tx_delay_ms: 0
+radio:
+  frequency: 910525000
+  bandwidth: 62500
+  spreading_factor: 7
+  coding_rate: 5
+  tx_power: 22             # informational; [radio] tx_power_dbm wins
+  preamble_length: 32

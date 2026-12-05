@@ -29,6 +29,8 @@ maintainer = "Dylan Pitts <pitts.dylan@gmail.com>"
 section = "net"
 priority = "optional"
 maintainer-scripts = "deploy/debian"
+# Each bridge is optional, and both daemons need config changes (see README).
+suggests = "meshtasticd, openhop-repeater"
 extended-description = """\
 Owns an SX1262 LoRa radio (e.g. the MeshAdv-Pi HAT), scans the Meshtastic \
 and MeshCore channels with CAD, and bridges each to its daemon: meshtasticd \

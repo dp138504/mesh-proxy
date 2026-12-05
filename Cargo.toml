@@ -2,6 +2,7 @@
 name = "mesh-proxy"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "Share one SX1262 LoRa radio between meshtasticd and MeshCore"
 
 [dependencies]

@@ -103,7 +103,7 @@ fn load(v: &AtomicI32) -> Option<f32> {
 }
 
 impl NoiseFloor {
-    fn new(n: usize) -> Self {
+    pub fn new(n: usize) -> Self {
         let unknown = || (0..n).map(|_| AtomicI32::new(UNKNOWN)).collect();
         Self {
             floor: unknown(),

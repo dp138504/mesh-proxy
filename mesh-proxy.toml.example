@@ -57,3 +57,8 @@ profile = "meshtastic"
 # interface = "0.0.0.0"         # IP of the interface to join the group on
 # allowed_sources = ["127.0.0.1"]  # empty = any host on the LAN
 # node_num = 0xccddeeff         # learned from meshtasticd's traffic if unset
+
+# KISS modem for openhop_repeater (`radio_type: kiss`, `kiss.port` = link).
+[meshcore]
+profile = "meshcore"
+# link = "/run/mesh-proxy/meshcore-kiss"

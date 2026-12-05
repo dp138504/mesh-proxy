@@ -50,6 +50,12 @@ pub fn originate_delay(slot: Duration, rng: &mut impl RngExt) -> Duration {
 
 type Key = (u32, u32); // (from, id)
 
+fn is_fresh_original(p: &MeshPacket) -> bool {
+    p.transport_mechanism != TRANSPORT_MULTICAST_UDP
+        && p.hop_limit == p.hop_start
+        && p.relay_node == p.from & 0xFF
+}
+
 #[derive(Debug)]
 struct Seen {
     last: Instant,
@@ -100,7 +106,6 @@ impl Tracker {
         }
     }
 
-    #[cfg(test)]
     pub fn local_node(&self) -> Option<u32> {
         self.local_node
     }
@@ -134,11 +139,12 @@ impl Tracker {
     ) -> UdpAction {
         let key = (p.from, p.id);
         let relay = p.transport_mechanism == TRANSPORT_MULTICAST_UDP;
-        if !relay {
-            // Originated locally: learn our node number.
-            if self.local_node.is_none() {
-                self.local_node = Some(p.from);
-            }
+        // Learn meshtasticd's node number from a packet it clearly
+        // originated. Not-relayed packets also include MQTT downlink traffic
+        // from other nodes, so require a fresh hop count and meshtasticd's
+        // own relay byte (Router::send stamps its last byte).
+        if self.local_node.is_none() && is_fresh_original(p) {
+            self.local_node = Some(p.from);
         }
         let e = self.seen.entry(key).or_insert(Seen {
             last: now,
@@ -290,7 +296,9 @@ mod tests {
         let mut t = Tracker::new(None);
         let now = Instant::now();
         // meshtasticd originates; we learn its node number from it.
-        let first = t.on_udp(&pkt(LOCAL, 9, 0, 0.0), slot, now, &mut rng);
+        let mut own = pkt(LOCAL, 9, 0, 0.0);
+        own.relay_node = LOCAL & 0xFF;
+        let first = t.on_udp(&own, slot, now, &mut rng);
         assert!(matches!(first, UdpAction::Send { .. }));
         assert_eq!(t.local_node(), Some(LOCAL));
         // A neighbour rebroadcasts it: an echo meshtasticd would drop.
@@ -300,6 +308,29 @@ mod tests {
             t.on_udp(&pkt(LOCAL, 9, 0, 0.0), slot, now, &mut rng),
             UdpAction::Drop(_)
         ));
+    }
+
+    #[test]
+    fn mqtt_downlink_traffic_does_not_set_local_node() {
+        let slot = slot_time(&longfast());
+        let mut rng = StdRng::seed_from_u64(5);
+        let mut t = Tracker::new(None);
+        let now = Instant::now();
+        // Seen on the Pi: another node's packet, hop 5/6, relayed by us (0x8b).
+        let mut mqtt = pkt(0x0c0d_0e0f, 1, 0, 0.0);
+        mqtt.hop_limit = 5;
+        mqtt.hop_start = 6;
+        mqtt.relay_node = 0x8b;
+        assert!(matches!(
+            t.on_udp(&mqtt, slot, now, &mut rng),
+            UdpAction::Send { .. }
+        ));
+        assert_eq!(t.local_node(), None);
+        // A fresh packet whose relay byte is the sender's own last byte.
+        let mut own = pkt(0x5e6f_7a8b, 2, 0, 0.0);
+        own.relay_node = 0x8b;
+        t.on_udp(&own, slot, now, &mut rng);
+        assert_eq!(t.local_node(), Some(0x5e6f_7a8b));
     }
 
     #[test]

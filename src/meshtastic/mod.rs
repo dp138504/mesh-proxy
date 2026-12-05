@@ -183,7 +183,16 @@ impl Bridge {
                 return;
             }
         };
+        let known = tracker.local_node();
         let action = tracker.on_udp(&p, self.slot, now, &mut rand::rng());
+        if known.is_none() {
+            if let Some(n) = tracker.local_node() {
+                info!(
+                    node = format!("!{n:08x}"),
+                    "learned meshtasticd node number"
+                );
+            }
+        }
         info!(
             from = format!("!{:08x}", p.from),
             id = format!("{:#010x}", p.id),

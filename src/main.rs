@@ -764,7 +764,7 @@ fn serve(dev: Sx126x<RppalHal>, cfg: &Config, no_tx: bool, stats_secs: u64) -> R
         .enable_all()
         .build()?;
     let result = rt.block_on(async {
-        let SchedulerHandles { mut rx, tx } = h;
+        let SchedulerHandles { mut rx, tx, .. } = h;
         // Route received frames to the bridge that owns each profile.
         let (mt_air_tx, mt_air_rx) = tokio::sync::mpsc::unbounded_channel();
         let routes = [mt_air_tx];

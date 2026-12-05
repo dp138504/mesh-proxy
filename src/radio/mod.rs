@@ -244,6 +244,10 @@ pub trait Radio {
     fn read_packet(&mut self, irq: IrqFlags) -> Result<RxPacket>;
     /// Instantaneous RSSI while in RX.
     fn rssi_now(&mut self) -> Result<f32>;
+    /// Wait in place (lets the simulated radio advance its clock instead).
+    fn delay(&mut self, d: Duration) {
+        std::thread::sleep(d);
+    }
     fn standby(&mut self) -> Result<()>;
     /// Read and clear the IRQ status without waiting on DIO1 (diagnostics:
     /// sees intermediate events that don't drive DIO1).

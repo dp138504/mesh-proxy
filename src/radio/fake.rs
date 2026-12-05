@@ -197,6 +197,10 @@ impl Radio for FakeRadio {
         Ok(-110.0)
     }
 
+    fn delay(&mut self, d: Duration) {
+        self.now += d;
+    }
+
     fn standby(&mut self) -> Result<()> {
         self.op = Op::Idle;
         Ok(())

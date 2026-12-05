@@ -3,3 +3,4 @@
 
 pub mod kiss;
 pub mod modem;
+pub mod pty;

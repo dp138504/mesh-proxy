@@ -1,0 +1,37 @@
+# Install as /etc/systemd/system/mesh-proxy.service (deploy/install.sh does this).
+[Unit]
+Description=mesh-proxy: one SX1262 shared by meshtasticd and MeshCore
+# The multicast join needs an interface; the KISS host needs our pty.
+Wants=network-online.target
+After=network-online.target
+Before=meshtasticd.service openhop-repeater.service
+
+[Service]
+# READY=1 is sent once the radio is up and the KISS link exists.
+Type=notify
+ExecStart=/usr/local/bin/mesh-proxy -c /etc/mesh-proxy/mesh-proxy.toml serve
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+# Holds the pty link (/run/mesh-proxy/meshcore-kiss).
+RuntimeDirectory=mesh-proxy
+Environment=RUST_LOG=info
+
+# Root is needed for /dev/spidev* and /dev/gpiochip*; keep the rest tight.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

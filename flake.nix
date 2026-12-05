@@ -40,6 +40,11 @@
       nixosModules.default = import ./nix/module.nix self;
       nixosModules.mesh-proxy = self.nixosModules.default;
 
+      checks = forAllSystems (pkgs: {
+        package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        module = import ./nix/module-check.nix { inherit self nixpkgs pkgs; };
+      });
+
       devShells.${devSystem}.default = devPkgs.mkShell {
         packages = [
           toolchain

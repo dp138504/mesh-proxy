@@ -40,6 +40,7 @@ assets = [
     ["deploy/openhop-repeater.service.d/mesh-proxy.conf", "usr/lib/systemd/system/openhop-repeater.service.d/mesh-proxy.conf", "644"],
     ["deploy/meshtasticd/mesh-proxy-sim.yaml", "usr/share/doc/mesh-proxy/examples/meshtasticd-mesh-proxy-sim.yaml", "644"],
     ["deploy/openhop/config-kiss.yaml", "usr/share/doc/mesh-proxy/examples/openhop-config-kiss.yaml", "644"],
+    ["README.md", "usr/share/doc/mesh-proxy/", "644"],
     ["docs/hw-measurements.md", "usr/share/doc/mesh-proxy/", "644"],
 ]
 conf-files = ["/etc/mesh-proxy/mesh-proxy.toml"]

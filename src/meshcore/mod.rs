@@ -26,6 +26,12 @@ pub struct MeshCoreConfig {
     /// Symlink to the pty, for the host's serial `port` setting.
     #[serde(default = "default_link")]
     pub link: PathBuf,
+    /// Group given access to the pty. openhop's installer runs it as user
+    /// `repeater` in `dialout`, the usual group for serial ports.
+    #[serde(default = "default_group")]
+    pub group: Option<String>,
+    #[serde(default = "default_mode")]
+    pub mode: u32,
 }
 
 fn default_profile() -> String {
@@ -33,6 +39,12 @@ fn default_profile() -> String {
 }
 fn default_link() -> PathBuf {
     "/run/mesh-proxy/meshcore-kiss".into()
+}
+fn default_group() -> Option<String> {
+    Some("dialout".into())
+}
+fn default_mode() -> u32 {
+    0o660
 }
 
 /// Frames waiting for a slow (or absent) host before new ones are dropped.
@@ -84,7 +96,13 @@ impl Bridge {
         mut air_rx: mpsc::UnboundedReceiver<RxFrame>,
         radio_tx: mpsc::UnboundedSender<TxRequest>,
     ) -> Result<()> {
-        let pty = Arc::new(pty::Pty::open(&self.cfg.link)?);
+        let pty = Arc::new(pty::Pty::open(
+            &self.cfg.link,
+            &pty::Access {
+                group: self.cfg.group.clone(),
+                mode: self.cfg.mode,
+            },
+        )?);
         info!(
             link = %self.cfg.link.display(),
             pty = %pty.slave_path().display(),
@@ -227,6 +245,8 @@ mod tests {
         let kiss_cfg = MeshCoreConfig {
             profile: "meshcore".into(),
             link: dir.join("kiss"),
+            group: None,
+            mode: 0o600,
         };
         let noise = Arc::new(NoiseFloor::new(1));
         let bridge = Bridge::new(

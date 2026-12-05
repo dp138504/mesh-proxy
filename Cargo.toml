@@ -7,7 +7,7 @@ description = "Share one SX1262 LoRa radio between meshtasticd and MeshCore"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
-nix = { version = "0.32.0", features = ["term", "fs"] }
+nix = { version = "0.32.0", features = ["term", "fs", "user"] }
 prost = "0.14.6"
 rand = "0.10.4"
 rppal = "0.22.1"

@@ -62,3 +62,5 @@ profile = "meshtastic"
 [meshcore]
 profile = "meshcore"
 # link = "/run/mesh-proxy/meshcore-kiss"
+# group = "dialout"   # who may open the pty (openhop runs as repeater:dialout)
+# mode = 0o660

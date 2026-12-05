@@ -115,6 +115,7 @@ mod tests {
         assert_eq!(cfg.radio.pins.cs, 21);
         let kiss = cfg.meshcore.unwrap();
         assert_eq!(kiss.profile, "meshcore");
+        assert_eq!((kiss.group.as_deref(), kiss.mode), (Some("dialout"), 0o660));
         assert_eq!(
             kiss.link,
             std::path::Path::new("/run/mesh-proxy/meshcore-kiss")

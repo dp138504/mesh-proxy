@@ -1,4 +1,5 @@
 mod config;
+mod meshcore;
 mod meshtastic;
 mod radio;
 mod scheduler;

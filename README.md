@@ -103,6 +103,43 @@ Merge `/usr/share/doc/mesh-proxy/examples/openhop-config-kiss.yaml` into
 If mesh-proxy restarts, openhop keeps running. Its KISS wrapper reconnects to
 the new pty within seconds.
 
+## NixOS
+
+The flake provides `packages.{x86_64,aarch64}-linux.default`,
+`overlays.default` and `nixosModules.default`:
+
+```nix
+{
+  inputs.mesh-proxy.url = "git+file:///path/to/mesh-proxy";  # or a git remote
+
+  outputs = { nixpkgs, mesh-proxy, ... }: {
+    nixosConfigurations.meshpi = nixpkgs.lib.nixosSystem {
+      system = "aarch64-linux";
+      modules = [
+        mesh-proxy.nixosModules.default
+        {
+          services.mesh-proxy.enable = true;
+          # Optional: `settings = { ... }` (mesh-proxy.toml as Nix) or
+          # `configFile = ./mesh-proxy.toml`; the default is the shipped
+          # MeshAdv-Pi config. `extraArgs = [ "--no-tx" ];` for a dry run.
+        }
+      ];
+    };
+  };
+}
+```
+
+The module installs the same hardened `Type=notify` service as the .deb,
+ordered before `meshtasticd.service` and `openhop-repeater.service`, and puts
+the `mesh-proxy` CLI on the PATH. Run `mesh-proxy -c <file> check` to validate
+a config without touching the radio. The NixOS host itself still needs SPI
+enabled and access to the GPIO controller (Pi device tree settings). For
+meshtasticd, nixpkgs has a `meshtasticd` package; give it a `Module: sim`
+config as described above.
+
+`nix flake check` builds the package with its tests and checks the
+module-generated unit for both the default config and Nix `settings`.
+
 ## Configuration
 
 See `mesh-proxy.toml.example`. Remove `[meshtastic]` or `[meshcore]` to run

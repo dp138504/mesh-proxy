@@ -1,0 +1,7 @@
+# Install as /etc/meshtasticd/config.d/mesh-proxy-sim.yaml and move any
+# hardware LoRa file (e.g. lora-MeshAdv-900M30S.yaml) out of config.d:
+# mesh-proxy owns the radio, meshtasticd uses a simulated one and exchanges
+# packets over UDP. Also enable UDP once:
+#   meshtastic --host localhost --set network.enabled_protocols 1
+Lora:
+  Module: sim

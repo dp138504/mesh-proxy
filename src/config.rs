@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::meshcore::MeshCoreConfig;
 use crate::meshtastic::MeshtasticConfig;
 use crate::radio::ModemConfig;
 
@@ -17,6 +18,8 @@ pub struct Config {
     pub profiles: BTreeMap<String, ModemConfig>,
     /// Bridge to meshtasticd over UDP multicast.
     pub meshtastic: Option<MeshtasticConfig>,
+    /// KISS modem on a pty for a MeshCore host (openhop_repeater).
+    pub meshcore: Option<MeshCoreConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -110,6 +113,12 @@ mod tests {
         let mc = cfg.profile("meshcore").unwrap();
         assert_eq!(mc.sync_word, 0x12);
         assert_eq!(cfg.radio.pins.cs, 21);
+        let kiss = cfg.meshcore.unwrap();
+        assert_eq!(kiss.profile, "meshcore");
+        assert_eq!(
+            kiss.link,
+            std::path::Path::new("/run/mesh-proxy/meshcore-kiss")
+        );
     }
 
     #[test]

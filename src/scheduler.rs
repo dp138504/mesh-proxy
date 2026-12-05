@@ -3,7 +3,7 @@
 //! with listen-before-talk.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -68,6 +68,10 @@ pub struct SchedulerOptions {
     pub rx_symbols: u32,
     /// Listen-before-talk attempts before giving up on a frame.
     pub max_tx_defers: u32,
+    /// Sample the noise floor of one profile every this many passes (0 = never).
+    pub noise_every_passes: u64,
+    /// How long RSSI needs after entering RX before it reads true.
+    pub rssi_settle: Duration,
 }
 
 impl Default for SchedulerOptions {
@@ -75,7 +79,60 @@ impl Default for SchedulerOptions {
         Self {
             rx_symbols: 8,
             max_tx_defers: 20,
+            noise_every_passes: 64,
+            rssi_settle: Duration::from_millis(12),
         }
+    }
+}
+
+/// Per-profile RSSI readings, shared with the bridges.
+#[derive(Debug)]
+pub struct NoiseFloor {
+    /// Tenths of a dBm; `UNKNOWN` until the first sample.
+    floor: Vec<AtomicI32>,
+    last: Vec<AtomicI32>,
+}
+
+const UNKNOWN: i32 = i32::MIN;
+
+fn load(v: &AtomicI32) -> Option<f32> {
+    match v.load(Ordering::Relaxed) {
+        UNKNOWN => None,
+        t => Some(t as f32 / 10.0),
+    }
+}
+
+impl NoiseFloor {
+    pub fn new(n: usize) -> Self {
+        let unknown = || (0..n).map(|_| AtomicI32::new(UNKNOWN)).collect();
+        Self {
+            floor: unknown(),
+            last: unknown(),
+        }
+    }
+
+    pub fn floor_dbm(&self, p: ProfileId) -> Option<f32> {
+        self.floor.get(p).and_then(load)
+    }
+
+    pub fn last_dbm(&self, p: ProfileId) -> Option<f32> {
+        self.last.get(p).and_then(load)
+    }
+
+    fn record(&self, p: ProfileId, sample: f32) {
+        let floor = update_floor(self.floor_dbm(p), sample);
+        self.last[p].store((sample * 10.0).round() as i32, Ordering::Relaxed);
+        self.floor[p].store((floor * 10.0).round() as i32, Ordering::Relaxed);
+    }
+}
+
+/// Slow average of RSSI samples, ignoring ones well above the floor (those
+/// are most likely a packet in progress).
+fn update_floor(floor: Option<f32>, sample: f32) -> f32 {
+    match floor {
+        None => sample,
+        Some(f) if sample > f + 10.0 => f,
+        Some(f) => f + (sample - f) / 8.0,
     }
 }
 
@@ -93,12 +150,14 @@ pub struct Scheduler<R: Radio> {
     queue: VecDeque<Pending>,
     stats: Vec<ProfileStats>,
     passes: u64,
+    noise: Arc<NoiseFloor>,
 }
 
 /// Handles the rest of the program uses to talk to a running scheduler.
 pub struct SchedulerHandles {
     pub rx: mpsc::UnboundedReceiver<RxFrame>,
     pub tx: mpsc::UnboundedSender<TxRequest>,
+    pub noise: Arc<NoiseFloor>,
 }
 
 enum Heard {
@@ -115,6 +174,7 @@ impl<R: Radio> Scheduler<R> {
         let (rx_out, rx) = mpsc::unbounded_channel();
         let (tx, tx_in) = mpsc::unbounded_channel();
         let n = profiles.len();
+        let noise = Arc::new(NoiseFloor::new(n));
         let s = Self {
             radio,
             profiles,
@@ -124,8 +184,9 @@ impl<R: Radio> Scheduler<R> {
             queue: VecDeque::new(),
             stats: vec![ProfileStats::default(); n],
             passes: 0,
+            noise: noise.clone(),
         };
-        (s, SchedulerHandles { rx, tx })
+        (s, SchedulerHandles { rx, tx, noise })
     }
 
     #[cfg(test)]
@@ -148,8 +209,9 @@ impl<R: Radio> Scheduler<R> {
                 let passes = self.passes - last_passes;
                 let pass_ms = last.elapsed().as_secs_f64() * 1000.0 / passes.max(1) as f64;
                 info!(passes, pass_ms = format!("{pass_ms:.1}"), "scheduler");
-                for (p, s) in self.profiles.iter().zip(&self.stats) {
-                    info!(profile = p.name, ?s, "profile stats");
+                for (i, (p, s)) in self.profiles.iter().zip(&self.stats).enumerate() {
+                    let noise = self.noise.floor_dbm(i);
+                    info!(profile = p.name, ?noise, ?s, "profile stats");
                 }
                 last = Instant::now();
                 last_passes = self.passes;
@@ -173,6 +235,11 @@ impl<R: Radio> Scheduler<R> {
         self.try_transmit()?;
         for p in 0..self.profiles.len() {
             self.scan(p)?;
+        }
+        let every = self.opts.noise_every_passes;
+        if every > 0 && self.passes % every == every - 1 {
+            let p = (self.passes / every) as usize % self.profiles.len();
+            self.sample_noise(p)?;
         }
         self.passes += 1;
         Ok(())
@@ -259,6 +326,17 @@ impl<R: Radio> Scheduler<R> {
         };
         self.radio.standby()?;
         Ok(heard)
+    }
+
+    fn sample_noise(&mut self, p: ProfileId) -> Result<()> {
+        let modem = self.profiles[p].modem.clone();
+        self.radio.configure(&modem)?;
+        self.radio.start_rx(None)?;
+        self.radio.delay(self.opts.rssi_settle);
+        let rssi = self.radio.rssi_now();
+        self.radio.standby()?;
+        self.noise.record(p, rssi?);
+        Ok(())
     }
 
     fn try_transmit(&mut self) -> Result<()> {
@@ -466,5 +544,32 @@ mod tests {
         s.step().unwrap();
         assert!(matches!(rx.blocking_recv().unwrap(), TxOutcome::Failed(_)));
         assert!(s.radio().transmitted.is_empty());
+    }
+
+    #[test]
+    fn floor_ignores_spikes_and_averages_slowly() {
+        assert_eq!(update_floor(None, -110.0), -110.0);
+        assert_eq!(update_floor(Some(-110.0), -90.0), -110.0, "packet ignored");
+        assert_eq!(update_floor(Some(-110.0), -102.0), -109.0);
+        assert_eq!(update_floor(Some(-110.0), -118.0), -111.0);
+    }
+
+    #[test]
+    fn samples_noise_round_robin() {
+        let opts = SchedulerOptions {
+            noise_every_passes: 4,
+            ..Default::default()
+        };
+        let (mut s, h) = Scheduler::new(FakeRadio::new(vec![]), profiles(), opts);
+        for _ in 0..4 {
+            s.step().unwrap();
+        }
+        assert_eq!(h.noise.floor_dbm(MT), Some(-110.0));
+        assert_eq!(h.noise.floor_dbm(MC), None);
+        for _ in 0..4 {
+            s.step().unwrap();
+        }
+        assert_eq!(h.noise.last_dbm(MC), Some(-110.0));
+        assert_eq!(h.noise.floor_dbm(99), None);
     }
 }

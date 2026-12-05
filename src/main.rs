@@ -1,4 +1,5 @@
 mod config;
+mod meshcore;
 mod meshtastic;
 mod radio;
 mod scheduler;
@@ -16,7 +17,7 @@ use config::Config;
 use radio::hal::RppalHal;
 use radio::sx126x::Sx126x;
 use radio::{Bandwidth, IrqFlags, ModemConfig, Radio};
-use scheduler::{Profile, Scheduler, SchedulerHandles, SchedulerOptions};
+use scheduler::{Profile, ProfileId, Scheduler, SchedulerHandles, SchedulerOptions};
 
 #[derive(Parser)]
 #[command(version, about = "Share one SX1262 between meshtasticd and MeshCore")]
@@ -742,15 +743,30 @@ fn describe_frame(profile: &str, d: &[u8]) -> String {
 }
 
 fn serve(dev: Sx126x<RppalHal>, cfg: &Config, no_tx: bool, stats_secs: u64) -> Result<()> {
-    let Some(mt_cfg) = cfg.meshtastic.clone() else {
-        anyhow::bail!("no bridges configured (add a [meshtastic] section)");
+    if cfg.meshtastic.is_none() && cfg.meshcore.is_none() {
+        anyhow::bail!("no bridges configured (add [meshtastic] and/or [meshcore])");
+    }
+    // One scheduler profile per bridge, in a fixed order.
+    let mut profiles: Vec<Profile> = Vec::new();
+    let mut add = |name: &str| -> Result<ProfileId> {
+        anyhow::ensure!(
+            profiles.iter().all(|p| p.name != name),
+            "profile {name:?} is used by two bridges"
+        );
+        profiles.push(Profile {
+            name: name.to_owned(),
+            modem: cfg.profile(name)?.clone(),
+        });
+        Ok(profiles.len() - 1)
     };
-    let profiles = vec![Profile {
-        name: mt_cfg.profile.clone(),
-        modem: cfg.profile(&mt_cfg.profile)?.clone(),
-    }];
-    let mt_id = 0;
-    let mt_modem = profiles[mt_id].modem.clone();
+    let mt = match &cfg.meshtastic {
+        Some(c) => Some((add(&c.profile)?, c.clone())),
+        None => None,
+    };
+    let mc = match &cfg.meshcore {
+        Some(c) => Some((add(&c.profile)?, c.clone())),
+        None => None,
+    };
     let (sched, h) = Scheduler::new(dev, profiles.clone(), SchedulerOptions::default());
     let shutdown = Arc::new(AtomicBool::new(false));
     let worker = {
@@ -763,21 +779,43 @@ fn serve(dev: Sx126x<RppalHal>, cfg: &Config, no_tx: bool, stats_secs: u64) -> R
         .enable_all()
         .build()?;
     let result = rt.block_on(async {
-        let SchedulerHandles { mut rx, tx } = h;
+        let SchedulerHandles { mut rx, tx, noise } = h;
+        let mut bridges = tokio::task::JoinSet::new();
+        let mut routes = vec![None; profiles.len()];
+        if let Some((id, c)) = mt {
+            let (air_tx, air_rx) = tokio::sync::mpsc::unbounded_channel();
+            routes[id] = Some(air_tx);
+            let bridge = meshtastic::Bridge::new(c, id, &profiles[id].modem, no_tx);
+            bridges.spawn(bridge.run(air_rx, tx.clone()));
+        }
+        if let Some((id, c)) = mc {
+            let (air_tx, air_rx) = tokio::sync::mpsc::unbounded_channel();
+            routes[id] = Some(air_tx);
+            let bridge = meshcore::Bridge::new(
+                c,
+                id,
+                &profiles[id].modem,
+                cfg.radio.tx_power_dbm,
+                noise.clone(),
+                no_tx,
+            );
+            bridges.spawn(bridge.run(air_rx, tx.clone()));
+        }
         // Route received frames to the bridge that owns each profile.
-        let (mt_air_tx, mt_air_rx) = tokio::sync::mpsc::unbounded_channel();
-        let routes = [mt_air_tx];
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
-                if let Some(route) = routes.get(frame.profile) {
+                if let Some(Some(route)) = routes.get(frame.profile) {
                     let _ = route.send(frame);
                 }
             }
         });
-        let bridge = meshtastic::Bridge::new(mt_cfg, mt_id, &mt_modem, no_tx);
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! {
-            r = bridge.run(mt_air_rx, tx) => r,
+        let r = tokio::select! {
+            r = bridges.join_next() => match r {
+                Some(Ok(r)) => r.and_then(|()| anyhow::bail!("a bridge stopped")),
+                Some(Err(e)) => Err(e.into()),
+                None => Ok(()),
+            },
             _ = tokio::signal::ctrl_c() => {
                 info!("interrupted, shutting down");
                 Ok(())
@@ -786,7 +824,10 @@ fn serve(dev: Sx126x<RppalHal>, cfg: &Config, no_tx: bool, stats_secs: u64) -> R
                 info!("terminated, shutting down");
                 Ok(())
             }
-        }
+        };
+        // Let bridges clean up (the pty link is removed on drop).
+        bridges.shutdown().await;
+        r
     });
     shutdown.store(true, Ordering::Relaxed);
     worker.join().expect("radio thread panicked")?;

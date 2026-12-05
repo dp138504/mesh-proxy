@@ -57,3 +57,17 @@ PREAMBLE → HEADER_VALID → RX_DONE.
   varies a lot between runs. det_peak 25 gave up to 20 per 10 s.
 - Preamble time including sync symbols is longer than the bare preamble: LongFast 166 ms,
   MeshCore 74 ms. Both comfortably exceed the pass time.
+
+## Phase 3: meshtasticd bridge
+
+`mesh-proxy serve` with meshtasticd on the same Pi (`Lora: Module: sim`, UDP enabled), 2026-12-05:
+
+- Air to meshtasticd: meshtasticd decrypted on-air packets and relayed them back out through
+  the proxy (hop 0/3 relay after a 449 ms contention delay).
+- meshtasticd to air: a CLI text (764 ms airtime) reached a separate handheld node.
+- Neighbours rebroadcast frames we transmitted (hop 2→1 and 5→4), so transmit reaches the mesh.
+- 11 transmissions in 4 minutes, all after a 28–197 ms contention delay, none failed.
+- meshtasticd also emits MQTT-downlink packets with transport 0, so the local node number is
+  learned only from fresh originals (hop_limit == hop_start, relay_node == from's low byte).
+- Without an implicit ACK, meshtasticd retransmits its own broadcast up to 3 times. That
+  matches firmware behaviour.

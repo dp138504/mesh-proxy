@@ -37,6 +37,9 @@
         mesh-proxy = final.callPackage ./nix/package.nix { };
       };
 
+      nixosModules.default = import ./nix/module.nix self;
+      nixosModules.mesh-proxy = self.nixosModules.default;
+
       devShells.${devSystem}.default = devPkgs.mkShell {
         packages = [
           toolchain

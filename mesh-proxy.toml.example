@@ -33,6 +33,12 @@ coding_rate = 5
 sync_word = 0x2B
 preamble_len = 16
 
+# AN1200.48 suggests det_peak 25 for SF11; on the Pi 5 that gave ~2 false
+# CAD hits/s (each one blinds the scan for ~70 ms). 26 cut them ~8x. Higher
+# values trade away sensitivity to weak nodes.
+[profiles.meshtastic.cad]
+det_peak = 26
+
 # MeshCore, US recommended settings.
 [profiles.meshcore]
 frequency_hz = 910525000

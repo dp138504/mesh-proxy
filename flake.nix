@@ -15,7 +15,8 @@
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      # Development happens on x86_64 and cross-builds a static aarch64 binary.
+      # Development happens on x86_64; releases are static musl builds for
+      # x86_64 and aarch64.
       devSystem = "x86_64-linux";
       devPkgs = import nixpkgs {
         system = devSystem;
@@ -23,9 +24,10 @@
       };
       toolchain = devPkgs.rust-bin.stable.latest.default.override {
         extensions = [ "rust-src" "rust-analyzer" "clippy" "rustfmt" ];
-        targets = [ "x86_64-unknown-linux-gnu" "aarch64-unknown-linux-musl" ];
+        targets = [ "x86_64-unknown-linux-gnu" "x86_64-unknown-linux-musl" "aarch64-unknown-linux-musl" ];
       };
       aarch64Cc = devPkgs.pkgsCross.aarch64-multiplatform-musl.stdenv.cc;
+      x86_64MuslCc = devPkgs.pkgsCross.musl64.stdenv.cc;
     in
     {
       packages = forAllSystems (pkgs: rec {
@@ -49,6 +51,7 @@
         packages = [
           toolchain
           aarch64Cc
+          x86_64MuslCc
           devPkgs.protobuf
           devPkgs.cargo-nextest
           devPkgs.cargo-deb
@@ -58,6 +61,8 @@
         ];
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER = "${aarch64Cc}/bin/${aarch64Cc.targetPrefix}cc";
         CC_aarch64_unknown_linux_musl = "${aarch64Cc}/bin/${aarch64Cc.targetPrefix}cc";
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = "${x86_64MuslCc}/bin/${x86_64MuslCc.targetPrefix}cc";
+        CC_x86_64_unknown_linux_musl = "${x86_64MuslCc}/bin/${x86_64MuslCc.targetPrefix}cc";
         PROTOC = "${devPkgs.protobuf}/bin/protoc";
       };
     };

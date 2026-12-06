@@ -56,6 +56,16 @@ just deb           # target/debian/mesh-proxy_<ver>_arm64.deb
 
 ## Install
 
+Each [release](https://github.com/dp138504/mesh-proxy/releases) has `.deb`
+packages and static binaries for arm64 and amd64, plus `SHA256SUMS`:
+
+```sh
+curl -LO https://github.com/dp138504/mesh-proxy/releases/download/vX.Y.Z/mesh-proxy_X.Y.Z-1_arm64.deb
+sudo apt install ./mesh-proxy_X.Y.Z-1_arm64.deb
+```
+
+Or build and install from source:
+
 ```sh
 PI_HOST=pi@raspberrypi just install-pi    # or: scp the .deb and `sudo apt install ./mesh-proxy_*.deb`
 ```
@@ -110,7 +120,7 @@ The flake provides `packages.{x86_64,aarch64}-linux.default`,
 
 ```nix
 {
-  inputs.mesh-proxy.url = "git+file:///path/to/mesh-proxy";  # or a git remote
+  inputs.mesh-proxy.url = "github:dp138504/mesh-proxy";
 
   outputs = { nixpkgs, mesh-proxy, ... }: {
     nixosConfigurations.meshpi = nixpkgs.lib.nixosSystem {
@@ -167,3 +177,15 @@ the radio:
 every 5 minutes (CAD hits, false positives, CRC errors, noise floor).
 
 Hardware measurements behind the defaults are in `docs/hw-measurements.md`.
+
+## Releasing
+
+CI (`.github/workflows/ci.yml`) runs `nix flake check`, fmt, clippy and
+`just dist` on every push and pull request. To release:
+
+1. Bump `version` in `Cargo.toml` (and `Cargo.lock` with `cargo check`), then merge.
+2. `git tag vX.Y.Z && git push origin vX.Y.Z`
+
+The release workflow checks the tag matches `Cargo.toml`, runs the checks,
+builds the `.deb`s and tarballs with `just dist`, and publishes the GitHub
+Release with generated notes.

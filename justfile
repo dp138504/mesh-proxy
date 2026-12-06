@@ -22,3 +22,23 @@ install-pi: deb
     deb=$(ls -t target/debian/mesh-proxy_*_arm64.deb | head -1)
     scp -q "$deb" {{pi}}:/tmp/
     ssh {{pi}} "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall /tmp/$(basename "$deb")"
+
+# Build release artifacts into dist/: a .deb and a tarball per architecture
+# (static musl binaries for x86_64 and aarch64) plus SHA256SUMS.
+dist:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    name=mesh-proxy
+    version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+    rm -rf dist && mkdir dist
+    for triple in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+        cargo deb --target "$triple" --output dist/
+        stage=$(mktemp -d)
+        dir="$name-$version-$triple"
+        mkdir "$stage/$dir"
+        cp "target/$triple/release/$name" LICENSE README.md "$name.toml.example" "$stage/$dir/"
+        tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "dist/$dir.tar.gz" "$dir"
+        rm -rf "$stage"
+    done
+    (cd dist && sha256sum -- * > SHA256SUMS)
+    ls -l dist
